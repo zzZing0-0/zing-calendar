@@ -5504,3 +5504,26 @@ button {
   }
   .task-editor .editor-primary-actions .save-button { flex: 1.5 1 0; }
 }
+
+.header-sync-status {
+  align-self: flex-start;
+  color: var(--color-accent);
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+  pointer-events: auto;
+}
+@media (max-width: 700px) {
+  /* The calendar toolbar sticks to the viewport when scrolling. Give sync
+     its own header space so its hit target never floats over page actions. */
+  .app-shell > .topbar {
+    height: auto !important;
+    min-height: 44px !important;
+  }
+  .header-sync-status {
+    display: block;
+    margin-inline-start: auto;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

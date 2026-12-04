@@ -22,11 +22,19 @@ test('the real restore dialog commits data and preferences together and remains 
   expect(restored.tasks.map((row:any)=>row.id)).toEqual(['ui-restore'])
   expect(restored.settings[0]).toMatchObject({greeting:'原子恢复问候',dateFormat:'mdy',weekStart:'sunday'})
   expect(restored.tombstones.find((row:any)=>row.entityId==='original')).toBeUndefined()
+  let requests = 0
+  await page.route('**/api/github-sync', route => { requests++; return route.fulfill({status:503}) })
+  await databaseCall(page, "await db.saveGitHubDeviceCredential('restore-fixture')")
+  await page.clock.install()
   await page.reload()
   await expect(page.locator('.bottom-nav')).toBeVisible()
   await expect.poll(async()=>{
     const result = await read()
     return {ids:result.tasks.map((row:any)=>row.id),greeting:result.settings[0]?.greeting,date:result.settings[0]?.dateFormat}
   }).toEqual({ids:['ui-restore'],greeting:'原子恢复问候',date:'mdy'})
+  await expect(page.getByRole('button', {name:/同步状态：备份已恢复到本机/})).toBeAttached()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.clock.fastForward(301_000)
+  expect(requests).toBe(0)
   expect(await page.evaluate(()=>localStorage.getItem('zing:dateFormat'))).toBe('mdy')
 })

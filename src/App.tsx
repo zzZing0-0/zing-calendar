@@ -2,13 +2,15 @@ import { useHabitToday } from './features/habits/useHabitToday'
 import { useHabitCheckIns } from './features/habits/useHabitCheckIns'
 import { normalizeHabitDayStart } from './domain/habitDay'
 import { writeLocalCache } from './features/application/settingsCache'
-import { useEntityPersistence } from './features/sync/useEntityPersistence'
+import { flushSync } from 'react-dom'
+import { acquireDeviceSync, SyncScheduler } from './features/sync/scheduler'
+import { drainPersistence, fromStorage, persistenceGeneration, persistenceQueue, queuePersistence, useEntityPersistence } from './features/sync/useEntityPersistence'
 import type { CSSProperties } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './App.css'
 import { Field } from './components/ui/Field'
 import type { SyncEntityType } from './db/calendar'
-import { clearZingUserDataWithSync, getAttachmentBlob, getStorageStats, loadAnniversaries, loadDailyEnergy, loadDailyEnvironment, loadDailyMoods, loadFocusSessions, loadGitHubDeviceCredential, loadHabitCheckIns, loadHabits, loadJournalEntries, loadMenstrualPeriods, loadNotebooks, loadNotes, loadTags, loadTasks, loadUserSettings, previewGitHubSync, putAttachmentBlob, replaceZingData, saveEntityWithSync, saveGitHubDeviceCredential, saveTasks, saveUserSettings, syncWithGitHub } from './db/calendar'
+import { clearZingUserDataWithSync, getAttachmentBlob, getStorageStats, loadAnniversaries, loadDailyEnergy, loadDailyEnvironment, loadDailyMoods, loadFocusSessions, loadGitHubDeviceCredential, loadHabitCheckIns, loadHabits, loadJournalEntries, loadMenstrualPeriods, loadNotebooks, loadNotes, loadTags, loadTasks, loadUserSettings, previewGitHubSync, putAttachmentBlob, replaceZingData, saveEntityWithSync, saveGitHubDeviceCredential, saveUserSettings, syncWithGitHub } from './db/calendar'
 import { b2CleanupResult } from './features/attachments/b2CleanupResult'
 import type { DaySectionKey, SettingsGroupKey } from './domain/layoutPreferences'
 import { DEFAULT_DAY_SECTION_ORDER, DEFAULT_SETTINGS_GROUP_ORDER, normalizeDaySectionOrder, normalizeSettingsGroupOrder } from './domain/layoutPreferences'
@@ -132,6 +134,16 @@ import type {
   TaskPriority, TaskStatus
 } from './types'
 
+function readConnectivity() { return navigator.onLine }
+function subscribeConnectivity(update: () => void) {
+  window.addEventListener('online', update)
+  window.addEventListener('offline', update)
+  return () => {
+    window.removeEventListener('online', update)
+    window.removeEventListener('offline', update)
+  }
+}
+
 function App() {
   const { mobileNav, mobileNavConfigured, mobileNavSettingsOpen, mobileNavToast, receiveDefaultMobileNav, setMobileNavSettingsOpen, setMobileNavToast, setSyncedDefaultMobileNav, syncedDefaultMobileNav, updateMobileNav } = useMobileNavigationPreferences()
 
@@ -220,6 +232,22 @@ function App() {
   const [githubSyncToken, setGithubSyncToken] = useState('')
   const [githubTokenSaved, setGithubTokenSaved] = useState(false)
   const [githubSyncPreview, setGithubSyncPreview] = useState<{initializedRemote:boolean; rows:{entityType:string;localCount:number;remoteCount:number;mergedCount:number;added:number;updated:number;deleted:number}[]}|null>(null)
+  const syncLock = useRef(false)
+  const persistenceFailed = useSyncExternalStore(persistenceQueue.subscribe, persistenceQueue.hasFailure)
+  useEffect(() => {
+    if (!persistenceFailed) return
+    const protectUnsavedEdits = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', protectUnsavedEdits)
+    return () => window.removeEventListener('beforeunload', protectUnsavedEdits)
+  }, [persistenceFailed])
+  const online = useSyncExternalStore(subscribeConnectivity, readConnectivity)
+  const [uploadedRevision, setUploadedRevision] = useState(0)
+  const [lastSyncError, setLastSyncError] = useState('')
+  const scheduler = useRef<SyncScheduler | null>(null)
+  const [restoreHold, setRestoreHold] = useState(() => localStorage.getItem('zing:localRestore') === '1')
   const [githubSyncBusy, setGithubSyncBusy] = useState(false)
   const [githubSyncMessage, setGithubSyncMessage] = useState('')
   const [githubSyncMessageKind, setGithubSyncMessageKind] = useState<'idle'|'working'|'success'|'error'>('idle')
@@ -514,7 +542,7 @@ function App() {
     let active = true
     loadTasks<Task>().then(storedTasks => {
       if (!active) return
-      setTasks(storedTasks.map(task => normalizeTaskScheduling({ ...task, date: task.date || null, endDate: task.endDate || undefined })))
+      setTasks(fromStorage(storedTasks.map(task => normalizeTaskScheduling({ ...task, date: task.date || null, endDate: task.endDate || undefined })), storedTasks))
       setTasksHydrated(true)
     }).catch(error => {
       console.error('Failed to load tasks from IndexedDB', error)
@@ -846,12 +874,12 @@ function App() {
     Promise.all([loadNotebooks<Notebook>(), loadNotes<Note>()]).then(([bookRows,noteRows])=>{
       if(!active) return
       const books=ensureDefaultNotebook(bookRows)
-      setNotebooks(books); setNotes(normalizeNotes(noteRows,new Set(books.map(book=>book.id))))
+      setNotebooks(fromStorage(books, bookRows)); setNotes(fromStorage(normalizeNotes(noteRows,new Set(books.map(book=>book.id))), noteRows))
       setNotebooksHydrated(true); setNotesHydrated(true)
     }).catch(error=>{console.error('Failed to load notes',error);})
     loadJournalEntries<JournalEntry>().then(rows => {
       if (!active) return
-      setJournalEntries(rows.map(entry => entry.title ? entry : ({ ...entry, title: entry.content?.slice(0, 60) || '记录', content: '' })))
+      setJournalEntries(fromStorage(rows.map(entry => entry.title ? entry : ({ ...entry, title: entry.content?.slice(0, 60) || '记录', content: '' })), rows))
       setJournalHydrated(true)
     }).catch(error => {
       console.error('Failed to load journal entries from IndexedDB', error)
@@ -862,7 +890,7 @@ function App() {
       const healedRows = ensureRequiredSystemTags(normalizedRows)
       // System provenance tags are schema-level records. Recreate them if an older
       // sync/clear path dropped their definitions, while preserving task tagIds.
-      setTags(healedRows)
+      setTags(fromStorage(healedRows, rows))
       setTagsHydrated(true)
     }).catch(error => {
       console.error('Failed to load tags', error)
@@ -940,7 +968,7 @@ function App() {
   useEffect(() => {writeLocalCache('zing:settingsGroupOrder',JSON.stringify(settingsGroupOrder))},[settingsGroupOrder])
   useEffect(() => { writeLocalCache('zing:inboxSortOrder', JSON.stringify(inboxSortOrder)) }, [inboxSortOrder])
   useEffect(() => { if (mobileNavConfigured) saveLocalNavigation(mobileNav) }, [mobileNav, mobileNavConfigured])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const now = new Date().toISOString()
     const clocks = advanceWordClock(wordCloudIgnored, settingsWordClockRef.current, now)
     settingsWordClockRef.current = clocks
@@ -950,7 +978,7 @@ function App() {
     }, clocks, now)
     if (!settingsSyncReadyRef.current) {
       settingsSyncReadyRef.current = true
-      void loadUserSettings<SyncedUserSettings>().then(async rows => {
+      void queuePersistence(() => loadUserSettings<SyncedUserSettings>().then(async rows => {
         if (rows.length) {
           const existing=rows[0]
           settingsWordClockRef.current=hydrateWordClock(existing, now)
@@ -964,7 +992,7 @@ function App() {
         syncSnapshotsRef.current.settings = [next]
         syncSnapshotReadyRef.current.settings = true
         setLocalWriteRevision(value => value + 1)
-      }).catch(error => console.error('Failed to initialize settings sync', error))
+      })).catch(error => console.error('Failed to initialize settings sync', error))
       return
     }
     if (suppressNextSettingsSyncRef.current) { suppressNextSettingsSyncRef.current = false; return }
@@ -972,7 +1000,7 @@ function App() {
     const previous = syncSnapshotsRef.current.settings
     if (settingsEqualIgnoringUpdatedAt(previous[0], next)) return
     syncSnapshotsRef.current.settings = [next]
-    void saveEntityWithSync('settings',[next]).then(changed=>{if(changed)setLocalWriteRevision(value=>value+1)}).catch(error=>console.error('Failed to save settings sync',error))
+    void queuePersistence(() => saveEntityWithSync('settings',[next])).then(changed=>{if(changed)setLocalWriteRevision(value=>value+1)}).catch(error=>console.error('Failed to save settings sync',error))
   }, [habitDayStart,greeting,weekStartsMonday,dateFormat,defaultPriority,showEndedTasks,showAllRecurringTasks,excludeDefaultFocusStats,wordCloudIgnored,encouragementMessages,encouragementStyle,maxFocusHours,keepScreenAwakeDuringFocus,weatherOptions,thermalOptions,emotionOptions,randomPoolGroups,randomPoolItems,mixedPoolItemIds,syncedDefaultMobileNav,moduleOrder,daySectionOrder,settingsGroupOrder])
   useEffect(() => { writeLocalCache('zing:githubSyncOwner', githubSyncOwner) }, [githubSyncOwner])
   useEffect(() => { writeLocalCache('zing:githubSyncRepo', githubSyncRepo) }, [githubSyncRepo])
@@ -1825,10 +1853,15 @@ function App() {
 
   const resetAllUserData = async () => {
     if (resettingData) return
+    if (syncLock.current) { setBackupMessage('同步正在进行，请在完成后重试'); return }
+    syncLock.current = true
     setResettingData(true); setBackupMessage('正在清空数据…')
+    let release: (() => void) | undefined
     try {
+      release = await acquireDeviceSync()
       // Clear user data and create sync tombstones in one IndexedDB transaction.
       // This makes “清空所有数据” a real cross-device deletion on the next GitHub sync.
+      await drainPersistence()
       await clearZingUserDataWithSync(REQUIRED_SYSTEM_TAGS)
       const cleared: Record<SyncEntityType, any[]> = { task:[], journal:[], note:[], notebook:[], mood:[], energy:[], environment:[], period:[], tag:REQUIRED_SYSTEM_TAGS, anniversary:[], focus:[], habit:[], habitCheckIn:[], settings:syncSnapshotsRef.current.settings }
       syncSnapshotsRef.current = cleared
@@ -1842,7 +1875,7 @@ function App() {
     } catch (error) {
       console.error('Failed to reset Zing data', error)
       setBackupMessage(error instanceof Error ? `清空失败：${error.message}` : '清空失败')
-    } finally { setResettingData(false) }
+    } finally { release?.(); syncLock.current = false; setResettingData(false) }
   }
 
   const { exportAnniversariesCsv, exportFocusCsv, exportJournalsCsv, exportTasksCsv } = createCsvExports({ activeAnniversaries, activeJournalEntries, activeTasks, emotionOptions, focusSessions, setBackupMessage, tags })
@@ -1914,11 +1947,16 @@ function App() {
 
   const restoreBackup = async () => {
     if (!backupPreview || backupRestoring) return
+    if (syncLock.current) { setBackupMessage('同步正在进行，请在完成后重试'); return }
+    syncLock.current = true
     setBackupRestoring(true); setBackupMessage('正在恢复数据…')
+    let release: (() => void) | undefined
     try {
+      release = await acquireDeviceSync()
       // The archive is fully parsed and validated before any local write begins.
       const restoredTasks = backupPreview.tasks.map(normalizeTaskScheduling)
       const restoredTags = normalizeTags(backupPreview.tags)
+      const restoredNotebooks = ensureDefaultNotebook(backupPreview.notebooks)
       const s=backupPreview.settings ?? {}
       // Restore is device-local by design. Persist restored settings locally too, but do
       // not create sync changes/tombstones that could roll the cloud back.
@@ -1937,8 +1975,11 @@ function App() {
         keepScreenAwakeDuringFocus:typeof s.keepScreenAwakeDuringFocus==='boolean'?s.keepScreenAwakeDuringFocus:keepScreenAwakeDuringFocus,
         weatherOptions:Array.isArray(s.weatherOptions)?s.weatherOptions:weatherOptions, thermalOptions:Array.isArray(s.thermalOptions)?s.thermalOptions:thermalOptions, emotionOptions:Array.isArray(s.emotionOptions)?s.emotionOptions:emotionOptions, randomPoolGroups:Array.isArray(s.randomPoolGroups)?s.randomPoolGroups:randomPoolGroups, randomPoolItems:Array.isArray(s.randomPoolItems)?s.randomPoolItems:randomPoolItems, mixedPoolItemIds:Array.isArray(s.mixedPoolItemIds)?s.mixedPoolItemIds:mixedPoolItemIds, defaultMobileNavigation: s.defaultMobileNavigation ? normalizeMobileNav(s.defaultMobileNavigation) : syncedDefaultMobileNav, modulePriority:normalizeModuleOrder(s.modulePriority),daySectionOrder:normalizeDaySectionOrder(s.daySectionOrder),settingsGroupOrder:normalizeSettingsGroupOrder(s.settingsGroupOrder),
       }
+      await drainPersistence()
+      localStorage.setItem('zing:localRestore', '1')
+      setRestoreHold(true)
       await replaceZingData({
-        settings:restoredSettings, tasks:restoredTasks,journals:backupPreview.journals,notes:backupPreview.notes,notebooks:ensureDefaultNotebook(backupPreview.notebooks),moods:backupPreview.moods,energies:backupPreview.energies,environments:backupPreview.environments,periods:backupPreview.periods,
+        settings:restoredSettings, tasks:restoredTasks,journals:backupPreview.journals,notes:backupPreview.notes,notebooks:restoredNotebooks,moods:backupPreview.moods,energies:backupPreview.energies,environments:backupPreview.environments,periods:backupPreview.periods,
         tags:restoredTags,anniversaries:backupPreview.anniversaries,focusSessions:backupPreview.focusSessions,habits:backupPreview.habits,habitCheckIns:backupPreview.habitCheckIns,
         attachments:backupPreview.attachments.map(item=>({key:item.storageKey,blob:new Blob([(() => {
           const copy = new Uint8Array(item.bytes.byteLength)
@@ -1951,9 +1992,9 @@ function App() {
       setDaySectionOrder(normalizeDaySectionOrder(s.daySectionOrder))
       setSettingsGroupOrder(normalizeSettingsGroupOrder(s.settingsGroupOrder))
       settingsWordClockRef.current={added:{...(restoredSettings.wordCloudIgnoredAddedAt??{})},removed:{}}
-      syncSnapshotsRef.current = { task:restoredTasks, journal:backupPreview.journals, note:backupPreview.notes, notebook:ensureDefaultNotebook(backupPreview.notebooks), mood:backupPreview.moods, energy:backupPreview.energies, environment:backupPreview.environments, period:backupPreview.periods, tag:backupPreview.tags, anniversary:backupPreview.anniversaries, focus:backupPreview.focusSessions, habit:backupPreview.habits, habitCheckIn:backupPreview.habitCheckIns, settings:[restoredSettings] }
+      syncSnapshotsRef.current = { task:restoredTasks, journal:backupPreview.journals, note:backupPreview.notes, notebook:restoredNotebooks, mood:backupPreview.moods, energy:backupPreview.energies, environment:backupPreview.environments, period:backupPreview.periods, tag:backupPreview.tags, anniversary:backupPreview.anniversaries, focus:backupPreview.focusSessions, habit:backupPreview.habits, habitCheckIn:backupPreview.habitCheckIns, settings:[restoredSettings] }
       Object.keys(syncSnapshotReadyRef.current).forEach(key => { syncSnapshotReadyRef.current[key as SyncEntityType] = true })
-      setTasks(restoredTasks); setJournalEntries(backupPreview.journals); setNotes(backupPreview.notes); setNotebooks(ensureDefaultNotebook(backupPreview.notebooks)); setDailyMoods(backupPreview.moods); setDailyEnergy(backupPreview.energies); setDailyEnvironment(backupPreview.environments); setMenstrualPeriods(backupPreview.periods)
+      setTasks(restoredTasks); setJournalEntries(backupPreview.journals); setNotes(backupPreview.notes); setNotebooks(restoredNotebooks); setDailyMoods(backupPreview.moods); setDailyEnergy(backupPreview.energies); setDailyEnvironment(backupPreview.environments); setMenstrualPeriods(backupPreview.periods)
       setTags(restoredTags); setAnniversaries(backupPreview.anniversaries); setFocusSessions(backupPreview.focusSessions);setHabits(backupPreview.habits);setHabitCheckIns(backupPreview.habitCheckIns)
       suppressNextSettingsSyncRef.current = true
       setHabitDayStart(restoredSettings.habitDayStart!)
@@ -1980,7 +2021,7 @@ function App() {
     } catch(error) {
       console.error('Failed to restore backup',error)
       setBackupMessage(error instanceof Error?`恢复失败：${error.message}`:'恢复失败')
-    } finally { setBackupRestoring(false) }
+    } finally { release?.(); syncLock.current = false; setBackupRestoring(false) }
   }
 
   const executeGithubSync = async (automatic = false) => {
@@ -1994,10 +2035,21 @@ function App() {
       setGithubSyncMessage('请输入本设备的 GitHub Token。Token 不会保存到 Zing 数据或备份中。')
       return
     }
+    if (!syncReady) {
+      setGithubSyncMessageKind('working')
+      setGithubSyncMessage('正在读取本地数据，请稍后再试')
+      return
+    }
+    if (syncLock.current) return
+    syncLock.current = true
     setGithubSyncBusy(true)
     setGithubSyncMessageKind('working')
     setGithubSyncMessage('正在连接 GitHub…')
+    let release: (() => void) | undefined
     try {
+      release = await acquireDeviceSync()
+      if (automatic && localStorage.getItem('zing:localRestore') === '1') return false
+      await drainPersistence()
       const result = await syncWithGitHub({
         owner: githubSyncOwner.trim(),
         repo: githubSyncRepo.trim(),
@@ -2007,80 +2059,96 @@ function App() {
       await saveGitHubDeviceCredential(githubSyncToken.trim())
       setGithubTokenSaved(true)
       const stamp = result.finishedAt
+      const warning = result.attachmentWarning || (result.attachments.missing ? `${result.attachments.missing} 个附件缺失` : '')
+      // Rehydrate merged records so remote changes become visible immediately.
+      for (;;) {
+        const generation = persistenceGeneration
+        await drainPersistence()
+        const [nextTasks,nextJournals,nextNotes,nextNotebooks,nextMoods,nextEnergy,nextEnvironment,nextPeriods,nextTags,nextAnniversaries,nextFocusSessions,nextSettings,nextHabits,nextHabitCheckIns] = await Promise.all([
+          loadTasks<Task>(), loadJournalEntries<JournalEntry>(), loadNotes<Note>(), loadNotebooks<Notebook>(), loadDailyMoods<DailyMood>(), loadDailyEnergy<DailyEnergy>(), loadDailyEnvironment<DailyEnvironment>(), loadMenstrualPeriods<MenstrualPeriod>(), loadTags<Tag>(), loadAnniversaries<Anniversary>(), loadFocusSessions<FocusSession>(), loadUserSettings<SyncedUserSettings>(), loadHabits<Habit>(), loadHabitCheckIns<HabitCheckIn>()
+        ])
+        const normalizedNextTasks = nextTasks.map(normalizeTaskScheduling)
+        if (generation !== persistenceGeneration) continue
+        const hydratedTags = ensureRequiredSystemTags(normalizeTags(nextTags))
+        flushSync(() => {
+          // Remote merge is hydration, not a local user edit. Reset the diff baselines
+          // before React state changes so pulled records/deletes do not generate fresh tombstones.
+          syncSnapshotsRef.current = {
+            task: normalizedNextTasks,
+            journal: nextJournals,
+            note: nextNotes,
+            notebook: nextNotebooks,
+            mood: nextMoods,
+            energy: nextEnergy,
+            environment: nextEnvironment,
+            period: nextPeriods,
+            tag: hydratedTags,
+            anniversary: nextAnniversaries,
+            focus: nextFocusSessions,
+            habit: nextHabits, habitCheckIn: nextHabitCheckIns,
+            settings: nextSettings,
+          }
+          syncSnapshotReadyRef.current = { task:true, journal:true, note:true, notebook:true, mood:true, energy:true, environment:true, period:true, tag:true, anniversary:true, focus:true, habit:true, habitCheckIn:true, settings:true }
+          setTasks(fromStorage(normalizedNextTasks, nextTasks)); setJournalEntries(fromStorage(nextJournals, nextJournals)); setNotes(fromStorage(nextNotes, nextNotes)); setNotebooks(fromStorage(ensureDefaultNotebook(nextNotebooks), nextNotebooks)); setDailyMoods(fromStorage(nextMoods, nextMoods)); setDailyEnergy(fromStorage(nextEnergy, nextEnergy)); setDailyEnvironment(fromStorage(nextEnvironment, nextEnvironment)); setMenstrualPeriods(fromStorage(nextPeriods, nextPeriods))
+          setTags(fromStorage(hydratedTags, nextTags))
+          setAnniversaries(fromStorage(nextAnniversaries, nextAnniversaries))
+          setFocusSessions(fromStorage(nextFocusSessions, nextFocusSessions));setHabits(fromStorage(nextHabits, nextHabits));setHabitCheckIns(fromStorage(nextHabitCheckIns, nextHabitCheckIns))
+          const syncedSettings = nextSettings[0]
+          if (syncedSettings) {
+            settingsWordClockRef.current=hydrateWordClock(syncedSettings, new Date().toISOString())
+            const incoming=normalizedIncomingSettings(syncedSettings)
+            if (incoming.defaultMobileNavigation) receiveDefaultMobileNav(incoming.defaultMobileNavigation)
+            setModuleOrder(normalizeModuleOrder(incoming.modulePriority))
+            setDaySectionOrder(normalizeDaySectionOrder(incoming.daySectionOrder))
+            setSettingsGroupOrder(normalizeSettingsGroupOrder(incoming.settingsGroupOrder))
+            suppressNextSettingsSyncRef.current = true
+            writeLocalCache('zing:greeting',incoming.greeting)
+            writeLocalCache('zing:weekStart',incoming.weekStartsMonday?'monday':'sunday')
+            writeLocalCache('zing:dateFormat',incoming.dateFormat)
+            writeLocalCache('zing:defaultPriority',String(incoming.defaultPriority))
+            writeLocalCache('zing:showEndedTasks',String(incoming.showEndedTasks))
+            writeLocalCache('zing:showAllRecurringTasks',String(incoming.showAllRecurringTasks))
+            writeLocalCache('zing:excludeDefaultFocusStats',String(incoming.excludeDefaultFocusStats))
+            writeLocalCache('zing:wordCloudIgnored',JSON.stringify(incoming.wordCloudIgnored))
+            writeLocalCache('zing:encouragementMessages',JSON.stringify(incoming.encouragementMessages))
+            writeLocalCache('zing:encouragementStyle',incoming.encouragementStyle)
+            writeLocalCache('zing:habitDayStart',incoming.habitDayStart)
+            writeLocalCache('zing:maxFocusHours',String(incoming.maxFocusHours))
+            writeLocalCache('zing:keepScreenAwakeDuringFocus',String(incoming.keepScreenAwakeDuringFocus))
+            writeLocalCache('zing:randomPoolGroups',JSON.stringify(incoming.randomPoolGroups)); writeLocalCache('zing:randomPoolItems',JSON.stringify(incoming.randomPoolItems)); writeLocalCache('zing:mixedPoolItemIds',JSON.stringify(incoming.mixedPoolItemIds))
+            setHabitDayStart(incoming.habitDayStart); setGreeting(incoming.greeting); setWeekStartsMonday(incoming.weekStartsMonday); setDateFormat(incoming.dateFormat); setDefaultPriority(incoming.defaultPriority); setShowEndedTasks(incoming.showEndedTasks); setShowAllRecurringTasks(incoming.showAllRecurringTasks); setExcludeDefaultFocusStats(incoming.excludeDefaultFocusStats); setWordCloudIgnored(incoming.wordCloudIgnored); setEncouragementMessages(incoming.encouragementMessages); setEncouragementStyle(incoming.encouragementStyle); setMaxFocusHours(incoming.maxFocusHours); setKeepScreenAwakeDuringFocus(incoming.keepScreenAwakeDuringFocus); setWeatherOptions(incoming.weatherOptions); setThermalOptions(incoming.thermalOptions); setEmotionOptions(incoming.emotionOptions); setRandomPoolGroups(incoming.randomPoolGroups); setRandomPoolItems(incoming.randomPoolItems); setMixedPoolItemIds(incoming.mixedPoolItemIds)
+          }
+        })
+        break
+      }
+      await drainPersistence()
+      if (!automatic) {
+        localStorage.removeItem('zing:localRestore')
+        setRestoreHold(false)
+      }
+      if (warning) {
+        setGithubSyncMessageKind('error')
+        const message = `结构数据已同步 · 附件同步失败：${warning}`
+        setLastSyncError(message)
+        setGithubSyncMessage(message)
+        return false
+      }
+      setUploadedRevision(localWriteRevision)
+      setLastSyncError('')
       setLastGithubSyncAt(stamp)
       writeLocalCache('zing:lastGithubSyncAt', stamp)
       setGithubSyncMessageKind('success')
-      setGithubSyncMessage(result.attachmentWarning
-        ? `✓ GitHub 数据同步完成 · ⚠ 附件同步失败：${result.attachmentWarning}`
-        : result.initializedRemote
-          ? `✓ 首次同步完成 · 云端现有 ${result.pushedRecords} 条数据 · ${result.attachments.total} 个附件`
-          : `✓ 同步完成 · 云端现有 ${result.pushedRecords} 条数据 · ${result.attachments.total} 个附件${result.attachments.missing ? ` · ⚠ ${result.attachments.missing} 个附件缺失` : ''}`)
-      if (automatic) setAutoSyncToast('✓ 今日首次修改已自动同步')
-      // Rehydrate merged records so remote changes become visible immediately.
-      const [nextTasks,nextJournals,nextNotes,nextNotebooks,nextMoods,nextEnergy,nextEnvironment,nextPeriods,nextTags,nextAnniversaries,nextFocusSessions,nextSettings,nextHabits,nextHabitCheckIns] = await Promise.all([
-        loadTasks<Task>(), loadJournalEntries<JournalEntry>(), loadNotes<Note>(), loadNotebooks<Notebook>(), loadDailyMoods<DailyMood>(), loadDailyEnergy<DailyEnergy>(), loadDailyEnvironment<DailyEnvironment>(), loadMenstrualPeriods<MenstrualPeriod>(), loadTags<Tag>(), loadAnniversaries<Anniversary>(), loadFocusSessions<FocusSession>(), loadUserSettings<SyncedUserSettings>(), loadHabits<Habit>(), loadHabitCheckIns<HabitCheckIn>()
-      ])
-      const normalizedNextTasks = nextTasks.map(normalizeTaskScheduling)
-      if (JSON.stringify(normalizedNextTasks) !== JSON.stringify(nextTasks)) await saveTasks(normalizedNextTasks)
-      const normalizedNextTags = normalizeTags(nextTags)
-      const hydratedTags = ensureRequiredSystemTags(normalizedNextTags)
-      const missingSystemTags = hydratedTags.filter(tag => !normalizedNextTags.some(existing => existing.id === tag.id))
-      if (missingSystemTags.length) {
-        // Persist self-healed schema tags and mark them as upserts so the next
-        // GitHub write repairs the cloud tag store instead of losing them again.
-        await saveEntityWithSync('tag', hydratedTags)
-      }
-      // Remote merge is hydration, not a local user edit. Reset the diff baselines
-      // before React state changes so pulled records/deletes do not generate fresh tombstones.
-      syncSnapshotsRef.current = {
-        task: normalizedNextTasks,
-        journal: nextJournals,
-        note: nextNotes,
-        notebook: nextNotebooks,
-        mood: nextMoods,
-        energy: nextEnergy,
-        environment: nextEnvironment,
-        period: nextPeriods,
-        tag: hydratedTags,
-        anniversary: nextAnniversaries,
-        focus: nextFocusSessions,
-        habit: nextHabits, habitCheckIn: nextHabitCheckIns,
-        settings: nextSettings,
-      }
-      syncSnapshotReadyRef.current = { task:true, journal:true, note:true, notebook:true, mood:true, energy:true, environment:true, period:true, tag:true, anniversary:true, focus:true, habit:true, habitCheckIn:true, settings:true }
-      setTasks(normalizedNextTasks); setJournalEntries(nextJournals); setNotes(nextNotes); setNotebooks(ensureDefaultNotebook(nextNotebooks)); setDailyMoods(nextMoods); setDailyEnergy(nextEnergy); setDailyEnvironment(nextEnvironment); setMenstrualPeriods(nextPeriods)
-      setTags(hydratedTags)
-      setAnniversaries(nextAnniversaries)
-      setFocusSessions(nextFocusSessions);setHabits(nextHabits);setHabitCheckIns(nextHabitCheckIns)
-      const syncedSettings = nextSettings[0]
-      if (syncedSettings) {
-        settingsWordClockRef.current=hydrateWordClock(syncedSettings, new Date().toISOString())
-        const incoming=normalizedIncomingSettings(syncedSettings)
-        if (incoming.defaultMobileNavigation) receiveDefaultMobileNav(incoming.defaultMobileNavigation)
-        setModuleOrder(normalizeModuleOrder(incoming.modulePriority))
-        setDaySectionOrder(normalizeDaySectionOrder(incoming.daySectionOrder))
-        setSettingsGroupOrder(normalizeSettingsGroupOrder(incoming.settingsGroupOrder))
-        suppressNextSettingsSyncRef.current = true
-        writeLocalCache('zing:greeting',incoming.greeting)
-        writeLocalCache('zing:weekStart',incoming.weekStartsMonday?'monday':'sunday')
-        writeLocalCache('zing:dateFormat',incoming.dateFormat)
-        writeLocalCache('zing:defaultPriority',String(incoming.defaultPriority))
-        writeLocalCache('zing:showEndedTasks',String(incoming.showEndedTasks))
-        writeLocalCache('zing:showAllRecurringTasks',String(incoming.showAllRecurringTasks))
-        writeLocalCache('zing:excludeDefaultFocusStats',String(incoming.excludeDefaultFocusStats))
-        writeLocalCache('zing:wordCloudIgnored',JSON.stringify(incoming.wordCloudIgnored))
-        writeLocalCache('zing:encouragementMessages',JSON.stringify(incoming.encouragementMessages))
-        writeLocalCache('zing:encouragementStyle',incoming.encouragementStyle)
-        writeLocalCache('zing:habitDayStart',incoming.habitDayStart)
-        writeLocalCache('zing:maxFocusHours',String(incoming.maxFocusHours))
-        writeLocalCache('zing:keepScreenAwakeDuringFocus',String(incoming.keepScreenAwakeDuringFocus))
-        writeLocalCache('zing:randomPoolGroups',JSON.stringify(incoming.randomPoolGroups)); writeLocalCache('zing:randomPoolItems',JSON.stringify(incoming.randomPoolItems)); writeLocalCache('zing:mixedPoolItemIds',JSON.stringify(incoming.mixedPoolItemIds))
-        setHabitDayStart(incoming.habitDayStart); setGreeting(incoming.greeting); setWeekStartsMonday(incoming.weekStartsMonday); setDateFormat(incoming.dateFormat); setDefaultPriority(incoming.defaultPriority); setShowEndedTasks(incoming.showEndedTasks); setShowAllRecurringTasks(incoming.showAllRecurringTasks); setExcludeDefaultFocusStats(incoming.excludeDefaultFocusStats); setWordCloudIgnored(incoming.wordCloudIgnored); setEncouragementMessages(incoming.encouragementMessages); setEncouragementStyle(incoming.encouragementStyle); setMaxFocusHours(incoming.maxFocusHours); setKeepScreenAwakeDuringFocus(incoming.keepScreenAwakeDuringFocus); setWeatherOptions(incoming.weatherOptions); setThermalOptions(incoming.thermalOptions); setEmotionOptions(incoming.emotionOptions); setRandomPoolGroups(incoming.randomPoolGroups); setRandomPoolItems(incoming.randomPoolItems); setMixedPoolItemIds(incoming.mixedPoolItemIds)
-      }
+      setGithubSyncMessage(`✓ ${result.initializedRemote ? '首次同步完成' : '同步完成'} · 云端现有 ${result.pushedRecords} 条数据 · ${result.attachments.total} 个附件`)
+      if (automatic) setAutoSyncToast('✓ 已自动同步')
+      return true
     } catch (error) {
       setGithubSyncMessageKind('error')
-      setGithubSyncMessage(`同步失败 · ${error instanceof Error ? error.message : '未知错误'}`)
+      const message = `同步失败 · ${error instanceof Error ? error.message : '未知错误'}`
+      setLastSyncError(message)
+      setGithubSyncMessage(message)
     } finally {
+      release?.()
+      syncLock.current = false
       setGithubSyncBusy(false)
     }
   }
@@ -2126,14 +2194,24 @@ function App() {
     if (!githubSyncToken.trim()) {
       setGithubSyncMessageKind('error'); setGithubSyncMessage('请输入本设备的 GitHub Token。Token 不会保存到 Zing 数据或备份中。'); return
     }
+    if (!syncReady) {
+      setGithubSyncMessageKind('working')
+      setGithubSyncMessage('正在读取本地数据，请稍后再试')
+      return
+    }
+    if (syncLock.current) return
+    syncLock.current = true
     setGithubSyncBusy(true); setGithubSyncMessageKind('working'); setGithubSyncMessage('正在比较本机与服务器…')
+    let release: (() => void) | undefined
     try {
+      release = await acquireDeviceSync()
+      await drainPersistence()
       const preview = await previewGitHubSync({owner:githubSyncOwner.trim(),repo:githubSyncRepo.trim(),branch:githubSyncBranch.trim(),token:githubSyncToken.trim()})
       setGithubSyncPreview(preview)
       setGithubSyncMessageKind('idle'); setGithubSyncMessage('')
     } catch (error) {
       setGithubSyncMessageKind('error'); setGithubSyncMessage(`同步检查失败 · ${error instanceof Error ? error.message : '未知错误'}`)
-    } finally { setGithubSyncBusy(false) }
+    } finally { release?.(); syncLock.current = false; setGithubSyncBusy(false) }
   }
 
   useEffect(() => {
@@ -2148,19 +2226,76 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [encouragementReward])
 
+  const syncReady = tasksHydrated && journalHydrated && notesHydrated && notebooksHydrated && tagsHydrated &&
+    habitsHydrated && moodsHydrated && energyHydrated && environmentHydrated && periodsHydrated && anniversariesHydrated && focusHydrated
   useEffect(() => {
-    if (localWriteRevision === 0 || githubSyncBusy || !githubSyncToken.trim()) return
-    const todayKey = toDateKey(new Date())
-    if (localStorage.getItem('zing:lastAutoSyncDate') === todayKey) return
-    // Claim today's single automatic attempt before starting. A failed attempt is not retried automatically.
-    writeLocalCache('zing:lastAutoSyncDate', todayKey)
-    void runGithubSync(true)
-  }, [localWriteRevision, githubSyncBusy, githubSyncToken])
+    const refreshHold = (event: StorageEvent) => {
+      if (event.key === 'zing:localRestore') setRestoreHold(localStorage.getItem('zing:localRestore') === '1')
+    }
+    window.addEventListener('storage', refreshHold)
+    return () => window.removeEventListener('storage', refreshHold)
+  }, [])
+  const automaticEnabled = syncReady && githubTokenSaved && !!githubSyncToken.trim() && !!githubSyncOwner.trim() &&
+    !!githubSyncRepo.trim() && !!githubSyncBranch.trim() && !restoreHold
+  const syncContext = useRef({ executeGithubSync, lastGithubSyncAt, paused: false })
+  useLayoutEffect(() => {
+    syncContext.current = { executeGithubSync, lastGithubSyncAt, paused: !!(githubSyncOpen || githubSyncPreview || backupPreview || resetDataConfirm || backupRestoring || resettingData) }
+  })
+  useEffect(() => {
+    if (!automaticEnabled) return
+    const controller = new SyncScheduler(async () => {
+      const context = syncContext.current
+      if (context.paused || syncLock.current || localStorage.getItem('zing:localRestore') === '1') return false
+      return !!await context.executeGithubSync(true)
+    }, setLastSyncError)
+    scheduler.current = controller
+    const online = () => controller.check()
+    const foreground = () => {
+      const last = Date.parse(syncContext.current.lastGithubSyncAt) || 0
+      if (document.visibilityState === 'visible' && Date.now() - last > 300_000) controller.check()
+    }
+    controller.check()
+    window.addEventListener('focus', foreground)
+    window.addEventListener('online', online)
+    document.addEventListener('visibilitychange', foreground)
+    return () => {
+      controller.stop()
+      scheduler.current = null
+      window.removeEventListener('focus', foreground)
+      window.removeEventListener('online', online)
+      document.removeEventListener('visibilitychange', foreground)
+    }
+  }, [automaticEnabled])
+  useEffect(() => {
+    if (localWriteRevision) scheduler.current?.changed()
+  }, [localWriteRevision])
+
+  const configured = !!(githubSyncToken.trim() && githubSyncOwner.trim() && githubSyncRepo.trim() && githubSyncBranch.trim())
+  const [syncIcon, syncStatus] = (() => {
+    if (persistenceFailed) return ['⚠', '本地保存失败，正在重试。请保持页面打开']
+    if (githubSyncBusy) return ['↻', githubSyncMessage || '正在同步']
+    if (backupRestoring || resettingData || backupPreview || resetDataConfirm) return ['Ⅱ', '自动同步暂停，等待本地数据操作结束']
+    if (restoreHold) return ['Ⅱ', '备份已恢复到本机，手动同步后恢复自动同步']
+    if (!online) return ['☁', '离线，网络恢复后重试']
+    if (githubSyncPreview || githubSyncOpen) return ['Ⅱ', '自动同步暂停，等待手动操作']
+    if (!configured) return ['☁', '未配置同步']
+    if (githubSyncMessageKind === 'error') return ['⚠', githubSyncMessage]
+    if (lastSyncError) return ['⚠', lastSyncError]
+    if (localWriteRevision > uploadedRevision) return ['◷', '本地修改等待同步']
+    if (lastGithubSyncAt) return ['✓', '已同步 · ' + new Date(lastGithubSyncAt).toLocaleString()]
+    return ['◷', '等待同步']
+  })()
 
   return (
     <main className={`app-shell${desktopSidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
 
-      <ApplicationHeader {...{
+      <ApplicationHeader syncStatus={syncStatus} syncIcon={syncIcon}
+        syncDisabled={githubSyncBusy || (configured && !syncReady) || !!(backupPreview || resetDataConfirm || backupRestoring || resettingData || githubSyncPreview)}
+        openSync={() => {
+          if (syncLock.current || githubSyncPreview || backupPreview || resetDataConfirm || backupRestoring || resettingData) return
+          if (configured && online && syncReady) void runGithubSync()
+          else setGithubSyncOpen(true)
+        }} {...{
         desktopSidebarCollapsed, greeting, highlightSearch, mainView, mobileSearchVisible, moduleOrder,
         normalizedSearch, openSearchResult, searchDateLabel, searchFilter, searchMarker, searchOpen,
         searchQuery, searchResults, searchWrapRef, selectedSearchTag, setMobileSearchVisible,

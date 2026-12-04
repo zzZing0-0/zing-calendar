@@ -7,7 +7,7 @@ import { syncPreviewRowsByModule } from '../../domain/layoutPreferences'
 import { syncEntityLabel } from './syncLabels'
 
 export interface SyncDialogsProps {
-  executeGithubSync: (automatic?: boolean) => Promise<void>
+  executeGithubSync: (automatic?: boolean) => Promise<unknown>
   githubSyncBranch: string
   githubSyncBusy: boolean
   githubSyncMessage: string
@@ -20,7 +20,7 @@ export interface SyncDialogsProps {
   githubTokenSaved: boolean
   lastGithubSyncAt: string
   moduleOrder: ("task" | "note" | "habit" | "journal" | "anniversary" | "focus")[]
-  runGithubSync: (automatic?: boolean) => Promise<void>
+  runGithubSync: (automatic?: boolean) => Promise<unknown>
   setGithubSyncBranch: React.Dispatch<React.SetStateAction<string>>
   setGithubSyncMessage: React.Dispatch<React.SetStateAction<string>>
   setGithubSyncMessageKind: React.Dispatch<React.SetStateAction<"idle" | "working" | "success" | "error">>

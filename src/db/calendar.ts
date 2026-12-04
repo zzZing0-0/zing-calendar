@@ -308,10 +308,10 @@ export async function saveSyncTombstone(tombstone: SyncTombstone): Promise<void>
 
 export const loadSyncTombstones = () => loadAll<SyncTombstone>(SYNC_TOMBSTONE_STORE)
 
-/** Compare durable rows, replace them and record their deletions in ONE commit.
- * No caller-provided snapshots: queued writes must see the preceding committed state.
+/** Compare durable rows and journal changes in one transaction. A UI baseline
+ * limits changes to edited keys. Other callers retain replacement semantics.
  */
-export async function saveEntityWithSync(entityType: SyncEntityType, rows: any[]): Promise<boolean> {
+export async function saveEntityWithSync(entityType: SyncEntityType, rows: any[], previousRows?: any[]): Promise<boolean> {
   const name = entityStoreName(entityType)
   const db = await openDatabase()
   const deviceId = getOrCreateDeviceId(), changedAt = new Date().toISOString()
@@ -324,12 +324,14 @@ export async function saveEntityWithSync(entityType: SyncEntityType, rows: any[]
       const request = store.getAll()
       request.onsuccess = () => {
         try {
-          const operations = planSyncDiff(entityType, request.result, rows)
+          const edited = previousRows && new Set(planSyncDiff(entityType, previousRows, rows).map(op => op.entityId))
+          const operations = planSyncDiff(entityType, request.result, rows).filter(op => !edited || edited.has(op.entityId))
           changed = operations.length > 0
           if (!changed) return
-          store.clear()
-          rows.forEach(row => store.put(row))
+          const next = new Map(rows.map(row => [entityIdOf(entityType, row), row]))
           for (const operation of operations) {
+            if (operation.operation === 'delete') store.delete(operation.entityId)
+            else store.put(next.get(operation.entityId))
             const key = syncEntityKey(entityType, operation.entityId)
             if (operation.operation === 'delete') tx.objectStore(SYNC_TOMBSTONE_STORE).put({ key, entityType, entityId: operation.entityId, deletedAt: changedAt, deviceId })
             else tx.objectStore(SYNC_TOMBSTONE_STORE).delete(key)
@@ -457,43 +459,36 @@ function canonicalSyncPayload(entityType: SyncEntityType, row: any): any {
   return row
 }
 
-async function pruneStaleSyncTombstones(): Promise<number> {
-  const tombstones = await loadSyncTombstones()
-  if (!tombstones.length) return 0
-  const liveTimes = new Map<string, number>()
-  const entityTypes: SyncEntityType[] = ['task', 'journal', 'note', 'notebook', 'mood', 'energy', 'environment', 'period', 'tag', 'anniversary', 'focus', 'habit', 'habitCheckIn', 'settings']
-  for (const entityType of entityTypes) {
-    const rows = await loadAll<any>(entityStoreName(entityType))
-    rows.forEach(row => liveTimes.set(`${entityType}:${entityIdOf(entityType, row)}`, Date.parse(entityUpdatedAt(row)) || 0))
-  }
-  // A valid current bundle must never carry both a live record and its tombstone.
-  // If both exist, the entity currently exists locally, so the tombstone is stale/polluted.
-  const stale = tombstones.filter(t => liveTimes.has(t.key))
-  for (const t of stale) await clearSyncTombstone(t.key)
-  return stale.length
-}
-
 export async function createSyncBundle(): Promise<SyncBundle> {
-  const deviceId = getOrCreateDeviceId()
-  await pruneStaleSyncTombstones()
-  const entityTypes: SyncEntityType[] = ['task', 'journal', 'note', 'notebook', 'mood', 'energy', 'environment', 'period', 'tag', 'anniversary', 'focus', 'habit', 'habitCheckIn', 'settings']
-  const records: SyncEntityRecord[] = []
-  for (const entityType of entityTypes) {
-    const rows = await loadAll<any>(entityStoreName(entityType))
-    rows.forEach(row => records.push({
-      entityType,
-      entityId: entityIdOf(entityType, row),
-      updatedAt: entityUpdatedAt(row),
-      payload: canonicalSyncPayload(entityType, row),
-    }))
-  }
-  return {
-    protocolVersion: 1,
-    exportedAt: new Date().toISOString(),
-    deviceId,
-    records,
-    tombstones: await loadSyncTombstones(),
-  }
+  const bundle: SyncBundle = { protocolVersion: 1, deviceId: getOrCreateDeviceId(), exportedAt: new Date().toISOString(), records: [], tombstones: [] }
+  const db = await openDatabase()
+  try {
+    // Snapshot records and deletions together. Prune a legacy tombstone only
+    // while holding the same transaction that observed its surviving row.
+    const tx = db.transaction([...SYNC_ENTITY_TYPES.map(entityStoreName), SYNC_TOMBSTONE_STORE], 'readwrite')
+    await completeWrite(tx, () => {
+      const live = new Set<string>()
+      for (const entityType of SYNC_ENTITY_TYPES) {
+        const request = tx.objectStore(entityStoreName(entityType)).getAll()
+        request.onsuccess = () => {
+          for (const row of request.result) {
+            const entityId = entityIdOf(entityType, row)
+            live.add(syncEntityKey(entityType, entityId))
+            bundle.records.push({ entityType, entityId, updatedAt: entityUpdatedAt(row), payload: canonicalSyncPayload(entityType, row) })
+          }
+        }
+      }
+      const store = tx.objectStore(SYNC_TOMBSTONE_STORE)
+      const request = store.getAll()
+      request.onsuccess = () => {
+        for (const row of request.result) {
+          if (live.has(row.key)) store.delete(row.key)
+          else bundle.tombstones.push(row)
+        }
+      }
+    })
+    return bundle
+  } finally { db.close() }
 }
 
 export type SyncMergePlan = {
@@ -686,9 +681,21 @@ export async function loadSyncRecoveryBundle(): Promise<SyncBundle | undefined> 
   } finally { db.close() }
 }
 
+// Compare ledger entries by identity, independent of export time, origin device and row order.
+function ledgerEntries(bundle: SyncBundle) {
+  const serialize = (row: unknown) => JSON.stringify(row, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value)
+  const entries = new Map<string, string>()
+  for (const row of bundle.records) entries.set(syncEntityKey(row.entityType, row.entityId), serialize(row))
+  for (const row of bundle.tombstones) entries.set(row.key, serialize(row))
+  return entries
+}
+
 // Rebase against the latest durable local state inside one transaction: edits made
 // while the upload was in flight cannot be replaced by an earlier merge plan.
-async function commitRemoteBundle(remote: SyncBundle, finishedAt: string): Promise<SyncMergePlan> {
+async function commitRemoteBundle(remote: SyncBundle, finishedAt: string, exported?: SyncBundle): Promise<SyncMergePlan> {
   validateSyncBundle(remote)
   const db = await openDatabase()
   const deviceId = getOrCreateDeviceId()
@@ -704,6 +711,13 @@ async function commitRemoteBundle(remote: SyncBundle, finishedAt: string): Promi
         if (--pending) return
         try {
           plan = planBundleMerge(remote, local)
+          if (exported) {
+            const before = ledgerEntries(exported)
+            const current = ledgerEntries(local)
+            const unchanged = (key: string) => before.get(key) === current.get(key)
+            plan.upserts = plan.upserts.filter(row => unchanged(syncEntityKey(row.entityType, row.entityId)))
+            plan.deletes = plan.deletes.filter(row => unchanged(row.key))
+          }
           if (plan.upserts.length || plan.deletes.length) tx.objectStore(SYNC_META_STORE).put({ key: 'preSyncRecovery', bundle: local })
           for (const row of plan.upserts) {
             tx.objectStore(entityStoreName(row.entityType)).put(row.payload)
@@ -1287,11 +1301,14 @@ export async function syncWithGitHub(config: GitHubSyncConfig): Promise<GitHubSy
     // Commit the bundle first. Uploading separate attachment files also advances the
     // Git branch HEAD; doing those writes before the SHA-guarded bundle PUT made our
     // own attachment upload look like a concurrent-device conflict.
-    const writeResult = await writeGitHubBundleFile(config, mergedLocal, remote.sha)
+    const existing = remote.bundle && ledgerEntries(remote.bundle)
+    const merged = ledgerEntries(mergedLocal)
+    const identical = existing && existing.size === merged.size && [...merged].every(([key, value]) => existing.get(key) === value)
+    const writeResult = identical ? 'ok' : await writeGitHubBundleFile(config, mergedLocal, remote.sha)
 
     if (writeResult === 'ok') {
       const finishedAt = new Date().toISOString()
-      const plan = await commitRemoteBundle(mergedLocal, finishedAt)
+      const plan = await commitRemoteBundle(mergedLocal, finishedAt, local)
       // Binary files are immutable by storageKey and live in private Backblaze B2.
       // GitHub is the structured-data ledger only; attachment binaries are no longer read from GitHub.
       let attachmentTransfer = { uploaded: 0, downloaded: 0, missing: 0 }

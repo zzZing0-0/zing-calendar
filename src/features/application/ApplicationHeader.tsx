@@ -7,6 +7,10 @@ import { DesktopNavigationDrawer } from '../navigation/DesktopNavigationDrawer'
 import type { MainView } from '../navigation/navigationTypes'
 
 export interface ApplicationHeaderProps {
+  syncDisabled: boolean
+  syncStatus: string
+  syncIcon: string
+  openSync: () => void
   desktopSidebarCollapsed: boolean
   greeting: string
   highlightSearch: (text: string) => string | React.ReactNode[]
@@ -35,6 +39,7 @@ export interface ApplicationHeaderProps {
 }
 
 export function ApplicationHeader({
+  syncStatus, syncIcon, syncDisabled, openSync,
   desktopSidebarCollapsed,
   greeting,
   highlightSearch,
@@ -69,6 +74,8 @@ export function ApplicationHeader({
             <p>{greeting}</p>
           </div>
         </div>
+
+        <Button className="header-sync-status" disabled={syncDisabled} onClick={openSync} aria-label={`同步状态：${syncStatus}`} aria-description="检查同步变化，确认后写入；未配置时打开同步设置" title={syncStatus}>{syncIcon}</Button>
 
         <Button type="button" className="desktop-sidebar-toggle" onClick={toggleDesktopSidebar}
           aria-label={desktopSidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}

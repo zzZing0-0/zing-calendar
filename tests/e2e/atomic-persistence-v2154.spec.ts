@@ -95,3 +95,35 @@ test('legacy installs with no settings row retain their local preference format'
   await expect.poll(async () => (await databaseCall<any[]>(page, 'return db.loadUserSettings()'))[0]?.dateFormat).toBe('mdy')
   expect(await page.evaluate(() => localStorage.getItem('zing:greeting'))).toBe('legacy')
 })
+
+test('a failed journal write retries the original edit before the queued deletion and sync drain', async ({ page }) => {
+  await seedTask(page)
+  const result = await page.evaluate(async () => {
+    const db = await import('/src/db/calendar.ts')
+    const { queuePersistence, drainPersistence } = await import('/src/features/sync/useEntityPersistence.ts')
+    const before = await db.loadTasks()
+    const added = { ...before[0], id:'queued-add' }
+    const edited = [{...before[0],title:'queued-edit'},added]
+    const add = IDBObjectStore.prototype.add
+    let blocked = true
+    IDBObjectStore.prototype.add = function (...args: any[]) {
+      if (this.name === 'syncChanges' && blocked) throw new Error('fixture journal failure')
+      return add.apply(this,args)
+    }
+    try {
+      const edit = queuePersistence(()=>db.saveEntityWithSync('task',edited,before))
+      const remove = queuePersistence(()=>db.saveEntityWithSync('task',[added],edited))
+      let rejected = false
+      try { await drainPersistence() } catch { rejected = true }
+      const rolledBack = await db.loadTasks()
+      blocked = false
+      await drainPersistence()
+      return { rejected, before, rolledBack, changed:await Promise.all([edit,remove]), rows:await db.loadTasks(), changes:await db.loadSyncChangesAfter() }
+    } finally { IDBObjectStore.prototype.add = add }
+  })
+  expect(result.rejected).toBe(true)
+  expect(result.rolledBack).toEqual(result.before)
+  expect(result.changed).toEqual([true,true])
+  expect(result.rows.map(row=>row.id)).toEqual(['queued-add'])
+  expect(result.changes.map(row=>[row.entityId,row.operation])).toEqual([['original','upsert'],['queued-add','upsert'],['original','delete']])
+})
