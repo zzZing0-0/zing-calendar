@@ -32,7 +32,8 @@ test('the real restore dialog commits data and preferences together and remains 
     const result = await read()
     return {ids:result.tasks.map((row:any)=>row.id),greeting:result.settings[0]?.greeting,date:result.settings[0]?.dateFormat}
   }).toEqual({ids:['ui-restore'],greeting:'原子恢复问候',date:'mdy'})
-  await expect(page.getByRole('button', {name:/同步状态：备份已恢复到本机/})).toBeAttached()
+  await page.locator('.bottom-nav').getByRole('button', {name:'日历',exact:true}).click()
+  await expect(page.getByRole('button', {name:/同步状态：备份已恢复到本机/})).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await page.clock.fastForward(301_000)
   expect(requests).toBe(0)

@@ -1274,6 +1274,7 @@ export async function previewGitHubSync(config: GitHubSyncConfig): Promise<GitHu
 
 export type GitHubSyncResult = {
   initializedRemote: boolean
+  wroteRemote: boolean
   pulled: { upserts: number; deletes: number }
   pushedRecords: number
   pushedTombstones: number
@@ -1320,6 +1321,7 @@ export async function syncWithGitHub(config: GitHubSyncConfig): Promise<GitHubSy
       }
       return {
         initializedRemote,
+        wroteRemote: !identical,
         pulled: { upserts: plan.upserts.length, deletes: plan.deletes.length },
         pushedRecords: mergedLocal.records.length,
         pushedTombstones: mergedLocal.tombstones.length,

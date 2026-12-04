@@ -7,8 +7,10 @@ import type { FocusSession, Note, Task } from '../../types'
 import type { Habit } from '../habits/habitDomain'
 import type { MainView } from '../navigation/navigationTypes'
 import { MONTHS } from './calendarLabels'
+import { CalendarSyncButton, type CalendarSyncButtonProps } from '../sync/CalendarSyncButton'
 
 export interface CalendarPageProps {
+  syncControl: CalendarSyncButtonProps
   openFocus: () => void
   activeFocusElapsed: number
   activeFocusHabit: Habit | null
@@ -41,6 +43,7 @@ export interface CalendarPageProps {
 }
 
 export function CalendarPage({
+  syncControl,
   openFocus,
   activeFocusElapsed,
   activeFocusHabit,
@@ -83,11 +86,14 @@ export function CalendarPage({
             <Button className={`focus-trigger${activeFocusSession?' running':''}`} type="button" onClick={openFocus}>{activeTimerTask?`任务专注 ${formatClock(activeFocusElapsed)}`:activeFocusNote?`笔记专注 ${formatClock(activeFocusElapsed)}`:activeFocusHabit?`习惯专注 ${formatClock(activeFocusElapsed)}`:activeFocusSession?`专注 ${formatClock(activeFocusSession.mode==='countdown'?activeFocusRemaining:activeFocusElapsed)}`:'开始专注'}</Button>
           </div>
           <div className="calendar-status-controls">
-            <Button className="trash-inbox-trigger inbox-trigger" type="button" onClick={()=>setInboxOpen(true)} aria-label={`打开收集箱，共 ${inboxCount} 条`}><svg className="inbox-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15l1.5 11.5a2 2 0 0 1-2 2.3H5a2 2 0 0 1-2-2.3L4.5 5.5Z"/><path d="M4 14h4.2l1.4 2h4.8l1.4-2H20"/></svg><span>收集箱{inboxCount?` ${compactCount(inboxCount)}`:''}</span></Button>
-            <Button className="trash-inbox-trigger" type="button" onClick={()=>setTrashOpen(true)} aria-label={trashCount?`打开回收站，共 ${trashCount} 条`:'打开回收站，当前为空'}><svg className="trash-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5" /></svg><span>回收站</span></Button>
-            {overdueCount>0 && <Button className={`overdue-inbox-trigger${overdueCount>=5?' urgent':''}`} type="button" onClick={()=>setOverdueInboxOpen(true)} aria-label={`打开已逾期任务，共 ${overdueCount} 条`}><span>⚠</span> 已逾期 {compactCount(overdueCount)}</Button>}
+            <Button className="trash-inbox-trigger inbox-trigger" type="button" onClick={()=>setInboxOpen(true)} aria-label={`打开收集箱，共 ${inboxCount} 条`}><svg className="inbox-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15l1.5 11.5a2 2 0 0 1-2 2.3H5a2 2 0 0 1-2-2.3L4.5 5.5Z"/><path d="M4 14h4.2l1.4 2h4.8l1.4-2H20"/></svg><span className="calendar-action-label">收集箱</span>{inboxCount>0 && <span>{compactCount(inboxCount)}</span>}</Button>
+            <Button className="trash-inbox-trigger" type="button" onClick={()=>setTrashOpen(true)} aria-label={trashCount?`打开回收站，共 ${trashCount} 条`:'打开回收站，当前为空'}><svg className="trash-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5" /></svg><span className="calendar-action-label">回收站</span></Button>
+            {overdueCount>0 && <Button className={`overdue-inbox-trigger${overdueCount>=5?' urgent':''}`} type="button" onClick={()=>setOverdueInboxOpen(true)} aria-label={`打开已逾期任务，共 ${overdueCount} 条`}><span aria-hidden="true">⚠</span><span className="calendar-action-label">已逾期</span><span>{compactCount(overdueCount)}</span></Button>}
             {endedTasksViewToggle('calendar-ended-toggle')}
-            <Button className="program-refresh-button" type="button" onClick={()=>void refreshProgram()} disabled={programRefreshBusy} aria-label="检查并刷新程序" title="检查并刷新程序">{programRefreshBusy?'…':'↻'}</Button>
+            <div className="calendar-sync-actions">
+              <Button className="program-refresh-button" type="button" onClick={()=>void refreshProgram()} disabled={programRefreshBusy} aria-label="检查并刷新程序" title="检查并刷新程序">{programRefreshBusy?'…':'↻'}</Button>
+              <CalendarSyncButton {...syncControl} />
+            </div>
           </div>
         </div>
 

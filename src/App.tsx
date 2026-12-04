@@ -55,6 +55,8 @@ import { SettingsPage } from './features/settings/SettingsPage'
 import { StatisticsPage } from './features/statistics/StatisticsPage'
 import { WordIgnoreManager } from './features/statistics/WordIgnoreManager'
 import { SyncDialogs } from './features/sync/SyncDialogs'
+import { useSyncFeedback } from './features/sync/useSyncFeedback'
+import type { CalendarSyncState } from './features/sync/CalendarSyncButton'
 import { TagDialogs } from './features/tags/TagDialogs'
 import { useTagManagement } from './features/tags/useTagManagement'
 import { TaskDetails } from './features/tasks/TaskDetails'
@@ -252,6 +254,7 @@ function App() {
   const [githubSyncMessage, setGithubSyncMessage] = useState('')
   const [githubSyncMessageKind, setGithubSyncMessageKind] = useState<'idle'|'working'|'success'|'error'>('idle')
   const [autoSyncToast, setAutoSyncToast] = useState('')
+  const syncFeedback = useSyncFeedback(encouragementStyle)
   const [programRefreshBusy, setProgramRefreshBusy] = useState(false)
   const [lastGithubSyncAt, setLastGithubSyncAt] = useState(() => localStorage.getItem('zing:lastGithubSyncAt') || '')
   const [localWriteRevision, setLocalWriteRevision] = useState(0)
@@ -2131,6 +2134,7 @@ function App() {
         const message = `结构数据已同步 · 附件同步失败：${warning}`
         setLastSyncError(message)
         setGithubSyncMessage(message)
+        syncFeedback.failure(automatic, automatic ? '附件同步未完成，稍后自动重试' : '附件同步未完成，请在同步设置中查看详情')
         return false
       }
       setUploadedRevision(localWriteRevision)
@@ -2139,13 +2143,14 @@ function App() {
       writeLocalCache('zing:lastGithubSyncAt', stamp)
       setGithubSyncMessageKind('success')
       setGithubSyncMessage(`✓ ${result.initializedRemote ? '首次同步完成' : '同步完成'} · 云端现有 ${result.pushedRecords} 条数据 · ${result.attachments.total} 个附件`)
-      if (automatic) setAutoSyncToast('✓ 已自动同步')
+      syncFeedback.success(automatic, result.wroteRemote || result.pulled.upserts > 0 || result.pulled.deletes > 0 || result.attachments.uploaded > 0 || result.attachments.downloaded > 0)
       return true
     } catch (error) {
       setGithubSyncMessageKind('error')
       const message = `同步失败 · ${error instanceof Error ? error.message : '未知错误'}`
       setLastSyncError(message)
       setGithubSyncMessage(message)
+      syncFeedback.failure(automatic, automatic ? '暂未同步成功，稍后自动重试' : '请检查网络或在同步设置中查看详情')
     } finally {
       release?.()
       syncLock.current = false
@@ -2211,6 +2216,7 @@ function App() {
       setGithubSyncMessageKind('idle'); setGithubSyncMessage('')
     } catch (error) {
       setGithubSyncMessageKind('error'); setGithubSyncMessage(`同步检查失败 · ${error instanceof Error ? error.message : '未知错误'}`)
+      syncFeedback.failure(false, '同步检查失败，请检查网络或同步设置')
     } finally { release?.(); syncLock.current = false; setGithubSyncBusy(false) }
   }
 
@@ -2271,31 +2277,25 @@ function App() {
   }, [localWriteRevision])
 
   const configured = !!(githubSyncToken.trim() && githubSyncOwner.trim() && githubSyncRepo.trim() && githubSyncBranch.trim())
-  const [syncIcon, syncStatus] = (() => {
-    if (persistenceFailed) return ['⚠', '本地保存失败，正在重试。请保持页面打开']
-    if (githubSyncBusy) return ['↻', githubSyncMessage || '正在同步']
-    if (backupRestoring || resettingData || backupPreview || resetDataConfirm) return ['Ⅱ', '自动同步暂停，等待本地数据操作结束']
-    if (restoreHold) return ['Ⅱ', '备份已恢复到本机，手动同步后恢复自动同步']
-    if (!online) return ['☁', '离线，网络恢复后重试']
-    if (githubSyncPreview || githubSyncOpen) return ['Ⅱ', '自动同步暂停，等待手动操作']
-    if (!configured) return ['☁', '未配置同步']
-    if (githubSyncMessageKind === 'error') return ['⚠', githubSyncMessage]
-    if (lastSyncError) return ['⚠', lastSyncError]
-    if (localWriteRevision > uploadedRevision) return ['◷', '本地修改等待同步']
-    if (lastGithubSyncAt) return ['✓', '已同步 · ' + new Date(lastGithubSyncAt).toLocaleString()]
-    return ['◷', '等待同步']
+  const [syncState, syncStatus]: [CalendarSyncState, string] = (() => {
+    if (persistenceFailed) return ['error', '本地保存失败，正在重试。请保持页面打开']
+    if (githubSyncBusy) return ['working', githubSyncMessage || '正在同步']
+    if (backupRestoring || resettingData || backupPreview || resetDataConfirm) return ['paused', '自动同步暂停，等待本地数据操作结束']
+    if (restoreHold) return ['paused', '备份已恢复到本机，手动同步后恢复自动同步']
+    if (!online) return ['offline', '离线，网络恢复后重试']
+    if (githubSyncPreview || githubSyncOpen) return ['paused', '自动同步暂停，等待手动操作']
+    if (!configured) return ['unconfigured', '未配置同步']
+    if (githubSyncMessageKind === 'error') return ['error', githubSyncMessage]
+    if (lastSyncError) return ['error', lastSyncError]
+    if (localWriteRevision > uploadedRevision) return ['pending', '本地修改等待同步']
+    if (lastGithubSyncAt) return ['saved', '已同步 · ' + new Date(lastGithubSyncAt).toLocaleString()]
+    return ['pending', '等待同步']
   })()
 
   return (
     <main className={`app-shell${desktopSidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
 
-      <ApplicationHeader syncStatus={syncStatus} syncIcon={syncIcon}
-        syncDisabled={githubSyncBusy || (configured && !syncReady) || !!(backupPreview || resetDataConfirm || backupRestoring || resettingData || githubSyncPreview)}
-        openSync={() => {
-          if (syncLock.current || githubSyncPreview || backupPreview || resetDataConfirm || backupRestoring || resettingData) return
-          if (configured && online && syncReady) void runGithubSync()
-          else setGithubSyncOpen(true)
-        }} {...{
+      <ApplicationHeader {...{
         desktopSidebarCollapsed, greeting, highlightSearch, mainView, mobileSearchVisible, moduleOrder,
         normalizedSearch, openSearchResult, searchDateLabel, searchFilter, searchMarker, searchOpen,
         searchQuery, searchResults, searchWrapRef, selectedSearchTag, setMobileSearchVisible,
@@ -2303,7 +2303,15 @@ function App() {
         tagSuggestions, toggleDesktopSidebar
       }} />
 
-      <CalendarPage {...{
+      <CalendarPage syncControl={{
+        state: syncState, status: syncStatus,
+        disabled: githubSyncBusy || (configured && !syncReady) || !!(backupPreview || resetDataConfirm || backupRestoring || resettingData || githubSyncPreview),
+        onClick: () => {
+          if (syncLock.current || githubSyncPreview || backupPreview || resetDataConfirm || backupRestoring || resettingData) return
+          if (configured && online && syncReady) void runGithubSync()
+          else setGithubSyncOpen(true)
+        },
+      }} {...{
         openFocus, activeFocusElapsed, activeFocusHabit, activeFocusNote, activeFocusRemaining,
         activeFocusSession, activeTimerTask, continuousCalendarContent, continuousCalendarRef,
         dayDetailOpen, displayWeekdays, endedTasksViewToggle, formatClock, goToday,
@@ -2420,7 +2428,13 @@ function App() {
       }} />
 
       {autoSyncToast && <div className="auto-sync-toast" role="status" aria-live="polite">{autoSyncToast}</div>}
-      {encouragementReward && <div className={`encouragement-reward ${encouragementRewardStyle}`} role="status" aria-live="polite"><span>✓ 任务完成</span><strong>{encouragementReward}</strong></div>}
+      {(encouragementReward || syncFeedback.feedback) && <div className="reward-notification-stack">
+        {encouragementReward && <div className={`encouragement-reward ${encouragementRewardStyle}`} role="status" aria-live="polite"><span>✓ 任务完成</span><strong>{encouragementReward}</strong></div>}
+        {syncFeedback.feedback && <div className={`encouragement-reward sync-feedback ${syncFeedback.feedback.theme}`}>
+          <div role="status" aria-live="polite"><span>{syncFeedback.feedback.title}</span><strong>{syncFeedback.feedback.message}</strong></div>
+          <button type="button" className="sync-feedback-close" aria-label="关闭同步提示" onClick={syncFeedback.dismiss}>×</button>
+        </div>}
+      </div>}
 
       <footer className="status-line">
         <span className="status-links" aria-label="基础设施快捷入口">

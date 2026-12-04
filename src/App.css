@@ -5505,25 +5505,54 @@ button {
   .task-editor .editor-primary-actions .save-button { flex: 1.5 1 0; }
 }
 
-.header-sync-status {
-  align-self: flex-start;
-  color: var(--color-accent);
-  background: var(--color-surface);
-  border-radius: var(--radius-control);
-  padding: 4px 8px;
-  pointer-events: auto;
+/* v2.17.12 — calendar-only sync action and shared reward-style feedback. */
+.calendar-status-controls { max-width:100%; flex-wrap:wrap; }
+.calendar-sync-actions { display:inline-flex; align-items:center; gap:6px; flex:none; }
+.calendar-status-controls .overdue-inbox-trigger { display:inline-flex; align-items:center; white-space:nowrap; }
+.calendar-status-controls .calendar-sync-button {
+  flex:0 0 32px; width:32px; min-height:30px; height:30px; padding:4px;
+  display:inline-flex; align-items:center; justify-content:center;
+  border:1px solid var(--color-border); border-radius:10px;
+  background:var(--color-surface-soft); color:var(--color-accent); cursor:pointer;
 }
-@media (max-width: 700px) {
-  /* The calendar toolbar sticks to the viewport when scrolling. Give sync
-     its own header space so its hit target never floats over page actions. */
-  .app-shell > .topbar {
-    height: auto !important;
-    min-height: 44px !important;
+.calendar-sync-button svg { width:21px; height:21px; flex:none; }
+.calendar-sync-button[data-sync-state="pending"] { color:#9a7417; }
+.calendar-sync-button[data-sync-state="working"] { color:#397eaa; }
+.calendar-sync-button[data-sync-state="error"] { color:#b6524e; }
+.calendar-sync-button[data-sync-state="paused"], .calendar-sync-button[data-sync-state="offline"], .calendar-sync-button[data-sync-state="unconfigured"] { color:var(--color-text-muted); }
+.calendar-sync-button:disabled { cursor:default; }
+.sync-cloud-spinner { transform-origin:12px 16px; animation:calendarSyncSpin 1.2s linear infinite; }
+@keyframes calendarSyncSpin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .sync-cloud-spinner { animation:none; } }
+@media(max-width:700px) {
+  .calendar-status-controls { gap:5px; min-width:0; width:100%; margin:0; flex-wrap:nowrap; }
+  .calendar-status-controls .calendar-action-label { display:none; }
+  .calendar-sync-actions { gap:5px; }
+  .calendar-status-controls .trash-inbox-trigger, .calendar-status-controls .overdue-inbox-trigger {
+    flex:0 0 auto; min-width:34px; min-height:34px!important; height:34px;
+    justify-content:center; padding:4px 7px!important; gap:4px!important;
   }
-  .header-sync-status {
-    display: block;
-    margin-inline-start: auto;
-    min-width: 44px;
-    min-height: 44px;
+  .calendar-status-controls .calendar-ended-toggle { flex:0 0 auto; margin-left:auto; min-height:34px!important; height:34px; padding:4px 6px!important; }
+  .calendar-status-controls .program-refresh-button, .calendar-status-controls .calendar-sync-button {
+    flex:0 0 34px; width:34px; height:34px; min-height:34px;
   }
 }
+@media(max-width:360px) {
+  .calendar-status-controls { gap:3px; }
+  .calendar-sync-actions { gap:3px; }
+  .calendar-status-controls .trash-inbox-trigger, .calendar-status-controls .overdue-inbox-trigger { min-width:30px; padding:4px 5px!important; gap:3px!important; }
+  .calendar-status-controls .calendar-ended-toggle { padding:4px 4px!important; gap:3px; }
+}
+/* Keep task rewards and sync feedback independently visible and dismissible. */
+.reward-notification-stack {
+  position:fixed; z-index:1200; left:50%; top:18vh; transform:translateX(-50%);
+  width:min(520px,calc(100vw - 32px)); display:grid; gap:8px; pointer-events:none;
+}
+.reward-notification-stack .encouragement-reward {
+  position:relative; inset:auto; width:100%; transform:none; animation:rewardStackIn .2s ease-out;
+}
+@keyframes rewardStackIn { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:translateY(0); } }
+.sync-feedback { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.sync-feedback-close { flex:none; pointer-events:auto; display:grid; place-items:center; width:36px; height:36px; border:0; background:transparent; color:inherit; font-size:23px; line-height:1; cursor:pointer; }
+@media(max-width:620px) { .reward-notification-stack { top:max(104px,calc(env(safe-area-inset-top) + 76px)); } }
+@media(prefers-reduced-motion:reduce) { .reward-notification-stack .encouragement-reward { animation:none; } }

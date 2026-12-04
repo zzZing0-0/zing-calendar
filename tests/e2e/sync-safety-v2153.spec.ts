@@ -96,8 +96,9 @@ test('an unchanged ledger skips PUT across export dates and devices', async ({pa
   const remote = await databaseCall<any>(page, 'return db.createSyncBundle()')
   for (const row of remote.records) row.payload = Object.fromEntries(Object.entries(row.payload).reverse())
   const writes = await mockGitHub(page, {...remote, exportedAt:stamp, deviceId:'other-device'})
-  await databaseCall(page, `await db.syncWithGitHub(${config})`)
+  const result = await databaseCall<any>(page, `return await db.syncWithGitHub(${config})`)
   expect(writes()).toBe(0)
+  expect(result.wroteRemote).toBe(false)
 })
 
 test('local CRUD during PUT and a subsequent stale UI snapshot preserve remote-only rows', async ({page}) => {
@@ -131,6 +132,10 @@ test('automatic attachment failure is visible in the header without a full succe
   await page.goto('/')
   await expect(page.getByRole('button',{name:/同步状态：结构数据已同步 · 附件同步失败/})).toBeVisible()
   expect(await page.evaluate(()=>localStorage.getItem('zing:lastGithubSyncAt'))).toBeNull()
+  const feedback = page.locator('.sync-feedback')
+  await expect(feedback).toContainText('附件同步未完成')
+  await feedback.getByRole('button',{name:'关闭同步提示'}).click()
+  await expect(feedback).toHaveCount(0)
 })
 
 test('manual preview excludes automatic requests until cancelled or confirmed', async ({page}) => {
@@ -155,29 +160,60 @@ test('manual preview excludes automatic requests until cancelled or confirmed', 
   expect(puts).toBe(0)
 })
 
-for (const width of [320,390,430,700]) {
-  test(`sync hit target stays clear of mobile page controls at ${width}px`,async({page})=>{
+for (const width of [320,390,430,700,900,1440]) {
+  test(`calendar-only sync action stays clear of page controls at ${width}px`,async({page})=>{
     await page.setViewportSize({width,height:780})
+    await databaseCall(page,`await db.saveTasks([
+      {id:'inbox',title:'隔离收集箱',date:null,status:'todo',priority:1,allDay:true,updatedAt:'2020-01-01T00:00:00Z'},
+      {id:'overdue',title:'隔离逾期',date:'2020-01-01',status:'todo',priority:1,allDay:true,updatedAt:'2020-01-01T00:00:00Z'}
+    ])`)
+    await page.evaluate(()=>localStorage.setItem('zing:mobileNavigation',JSON.stringify({itemCount:5,middleItems:['notes','habits','anniversaries']})))
     await page.goto('/')
-    const icon = page.locator('.header-sync-status')
-    for (const destination of ['日历','设置']) {
-      await page.locator('.bottom-nav').getByRole('button',{name:destination,exact:true}).click()
-      await icon.scrollIntoViewIfNeeded()
-      await expect(icon).toBeVisible()
-      for (const offset of [0,360]) {
-        await page.evaluate(y=>window.scrollTo({top:y,behavior:'instant'}),offset)
-        const overlap = await icon.evaluate(el=>{
-          const r=el.getBoundingClientRect()
-          if (r.bottom<=0 || r.top>=innerHeight) return []
-          return [...document.querySelectorAll<HTMLElement>('button,input,a[href],select,textarea')].filter(other=>{
-            if(other===el || !other.checkVisibility()) return false
-            const b=other.getBoundingClientRect()
-            return b.width>0 && b.height>0 && r.left<b.right && b.left<r.right && r.top<b.bottom && b.top<r.bottom
-          }).map(other=>other.outerHTML.slice(0,100))
-        })
-        expect(overlap).toEqual([])
-      }
+    const toolbar=page.locator('.calendar-status-controls')
+    const icon=toolbar.locator('.header-sync-status')
+    const refresh=toolbar.getByRole('button',{name:'检查并刷新程序'})
+    const inbox=toolbar.getByRole('button',{name:/打开收集箱，共 1 条/})
+    const overdue=toolbar.getByRole('button',{name:/打开已逾期任务，共 1 条/})
+    await expect(icon).toBeVisible()
+    await expect(inbox).toBeVisible()
+    await expect(overdue).toBeVisible()
+    await expect(icon.locator('svg')).toBeVisible()
+    await expect(refresh).toHaveText('↻')
+    await expect(inbox).toContainText('1')
+    await expect(overdue).toContainText('1')
+    if(width<=700) {
+      await expect(inbox.locator('.calendar-action-label')).toBeHidden()
+      await expect(overdue.locator('.calendar-action-label')).toBeHidden()
+    } else {
+      await expect(inbox.locator('.calendar-action-label')).toBeVisible()
+      await expect(overdue.locator('.calendar-action-label')).toBeVisible()
     }
+    for (const offset of [0,360]) {
+      await page.evaluate(y=>window.scrollTo({top:y,behavior:'instant'}),offset)
+      await icon.scrollIntoViewIfNeeded()
+      const geometry=await icon.evaluate(el=>{
+        const r=el.getBoundingClientRect()
+        const toolbar=el.closest('.calendar-status-controls')!
+        const refresh=toolbar.querySelector('.program-refresh-button')!.getBoundingClientRect()
+        const overlap=[...toolbar.querySelectorAll('button,label')].filter(other=>{
+          if(other===el || !other.checkVisibility()) return false
+          const b=other.getBoundingClientRect()
+          return b.width>0 && b.height>0 && r.left<b.right && b.left<r.right && r.top<b.bottom && b.top<r.bottom
+        }).map(other=>other.outerHTML.slice(0,100))
+        return {overlap,inside:r.left>=0 && r.right<=innerWidth,adjacent:el.previousElementSibling?.classList.contains('program-refresh-button')===true,rightOfRefresh:r.left>=refresh.right && Math.abs(r.top-refresh.top)<10}
+      })
+      expect(geometry.overlap).toEqual([])
+      expect(geometry.inside).toBe(true)
+      expect(geometry.adjacent).toBe(true)
+      expect(geometry.rightOfRefresh).toBe(true)
+    }
+    const nav=page.locator(width<=700?'.bottom-nav':'.desktop-navigation-sidebar')
+    for(const destination of ['笔记','习惯','纪念日',...(width>700?['统计']:[]),'设置']) {
+      await nav.getByRole('button',{name:destination,exact:true}).click()
+      await expect(page.locator('.header-sync-status')).toHaveCount(0)
+    }
+    await nav.getByRole('button',{name:'日历',exact:true}).click()
+    await expect(icon).toBeVisible()
   })
 }
 
@@ -197,7 +233,16 @@ test('header reflects connectivity immediately and opens setup without issuing a
 })
 
 test('a confirmed header sync becomes pending again after a durable task edit', async ({page}) => {
-  const writes = await mockGitHub(page,bundle())
+  let remote = bundle()
+  let putCount = 0
+  const writes = () => putCount
+  await page.route('**/api/github-sync',async route=>{
+    const envelope=route.request().postDataJSON()
+    if(envelope.method==='GET') return route.fulfill({json:{type:'file',sha:'a'.repeat(40),encoding:'base64',content:Buffer.from(JSON.stringify(remote)).toString('base64')}})
+    putCount++
+    remote=JSON.parse(Buffer.from(JSON.parse(envelope.body).content,'base64').toString('utf8'))
+    return route.fulfill({status:201,body:'{}'})
+  })
   await databaseCall(page,"await db.saveGitHubDeviceCredential('header-fixture')")
   await page.evaluate(()=>localStorage.setItem('zing:localRestore','1'))
   await page.goto('/')
@@ -211,10 +256,57 @@ test('a confirmed header sync becomes pending again after a durable task edit', 
   await preview.getByRole('button',{name:'确认同步',exact:true}).click()
   await expect(icon).toHaveAttribute('title',/^已同步/)
   expect(writes()).toBeGreaterThan(0)
+  const feedback=page.locator('.sync-feedback')
+  await expect(feedback).toContainText('手动同步')
+  await expect(feedback).toContainText('同步成功')
+  await expect(feedback).toHaveCount(0,{timeout:4500})
   await page.locator('.continuous-calendar .day-cell.today').first().click()
   await page.locator('.day-drawer').getByRole('button',{name:'＋ 添加任务',exact:true}).click()
   const editor = page.getByRole('dialog',{name:'添加任务'})
   await editor.getByPlaceholder('要做什么？').fill('isolated pending edit')
   await editor.getByRole('button',{name:'保存任务',exact:true}).click()
   await expect(icon).toHaveAttribute('title','本地修改等待同步')
+})
+
+
+test('automatic feedback works off-calendar, and a later identical ledger check stays silent', async ({page}) => {
+  let remote: any = null
+  let gets=0, writes=0
+  let releaseFirst!: () => void
+  const firstRead = new Promise<void>(resolve=>{releaseFirst=resolve})
+  await databaseCall(page,"await db.saveGitHubDeviceCredential('auto-ui-fixture')")
+  await page.route('**/api/github-sync',async route=>{
+    const envelope=route.request().postDataJSON()
+    if(envelope.method==='GET') {
+      if(++gets===1) await firstRead
+      if(!remote) return route.fulfill({status:404,body:'fixture missing'})
+      return route.fulfill({json:{type:'file',sha:'a'.repeat(40),encoding:'base64',content:Buffer.from(JSON.stringify(remote)).toString('base64')}})
+    }
+    writes++
+    remote=JSON.parse(Buffer.from(JSON.parse(envelope.body).content,'base64').toString('utf8'))
+    return route.fulfill({status:201,body:'{}'})
+  })
+  try {
+    await page.goto('/')
+    await expect.poll(()=>gets).toBe(1)
+    await page.locator('.bottom-nav').getByRole('button',{name:'习惯',exact:true}).click()
+    await expect(page.locator('.header-sync-status')).toHaveCount(0)
+  } finally { releaseFirst() }
+  const feedback=page.locator('.sync-feedback')
+  await expect(feedback).toContainText('自动同步')
+  await expect(feedback).toContainText('同步成功')
+  await feedback.getByRole('button',{name:'关闭同步提示'}).click()
+  await expect(feedback).toHaveCount(0)
+  await page.locator('.bottom-nav').getByRole('button',{name:'日历',exact:true}).click()
+  const icon=page.locator('.header-sync-status')
+  await expect(icon).toHaveAttribute('title',/^已同步/)
+  // Use the exact committed local ledger in the fake cloud; nothing in this test
+  // accesses an actual GitHub repository or a personal browser profile.
+  remote=await databaseCall(page,'return db.createSyncBundle()')
+  const initialGets=gets, initialWrites=writes
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await expect.poll(()=>gets).toBeGreaterThan(initialGets)
+  await expect(icon).toHaveAttribute('title',/^已同步/)
+  expect(writes).toBe(initialWrites)
+  await expect(feedback).toHaveCount(0)
 })
