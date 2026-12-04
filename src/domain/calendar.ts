@@ -111,7 +111,7 @@ export function solarToLunar(date: Date): LunarDateParts {
   return {
     year: Number.parseInt(yearText, 10),
     monthText,
-    day: Number.parseInt(dayText, 10),
+    day: parseLunarDay(dayText),
     isLeapMonth: monthText.includes('闰'),
   }
 }
@@ -171,11 +171,7 @@ export function lunarOccurrence(ann: Anniversary, solarYear: number): Date | nul
   let normalFallback: Date | null = null
   for (let d=new Date(start); d<=end; d.setDate(d.getDate()+1)) {
     const lunar=solarToLunar(d)
-    const monthNumber=Number.parseInt(lunar.monthText.replace(/[^0-9]/g,''),10)
-    const rawMonth=lunar.monthText
-    const cnMonths=['正月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月']
-    const clean=rawMonth.replace('闰','')
-    const m=Number.isFinite(monthNumber) ? monthNumber : cnMonths.indexOf(clean)+1
+    const m=lunarMonthNumber(lunar.monthText)
     if (m!==ann.month || lunar.day!==ann.day) continue
     if (ann.isLeapMonth && lunar.isLeapMonth) return new Date(d)
     if (!ann.isLeapMonth && !lunar.isLeapMonth) return new Date(d)
@@ -220,8 +216,14 @@ export function buildAnniversaryPageRows(activeAnniversaries: Anniversary[], tod
     let occurrence: Date | null = null
     if (anniversary.repeatYearly) {
       const candidateYear = Math.max(today.getFullYear(), anniversary.year ?? today.getFullYear())
-      occurrence = anniversaryOccurrence(anniversary, candidateYear)
-      if (!occurrence || occurrence < todayStart) occurrence = anniversaryOccurrence(anniversary, candidateYear + 1)
+      // Look beyond next year for dates that do not exist every year (e.g. February 29).
+      for (let year = candidateYear; year <= candidateYear + 8; year += 1) {
+        const candidate = anniversaryOccurrence(anniversary, year)
+        if (candidate && candidate >= todayStart) {
+          occurrence = candidate
+          break
+        }
+      }
     } else if (anniversary.year) {
       occurrence = anniversaryOccurrence(anniversary, anniversary.year)
     }

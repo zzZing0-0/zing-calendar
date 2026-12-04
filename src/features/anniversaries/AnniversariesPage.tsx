@@ -38,7 +38,8 @@ export function AnniversariesPage({
                     {anniversary.repeatYearly && occurrence && anniversary.year && occurrence.getFullYear() >= anniversary.year && anniversary.type === 'anniversary' && (
                       <strong>{occurrence.getFullYear() === anniversary.year ? '纪念日当天' : `${occurrence.getFullYear() - anniversary.year}周年`}</strong>
                     )}
-                    <small>{anniversaryDistanceLabel(anniversary, occurrence, today)}</small>
+                    {anniversary.repeatYearly && occurrence && <small>下次：{occurrence.getFullYear()}-{String(occurrence.getMonth()+1).padStart(2,'0')}-{String(occurrence.getDate()).padStart(2,'0')}</small>}
+                    <small>{occurrence ? anniversaryDistanceLabel(anniversary, occurrence, today) : '暂无可计算日期'}</small>
                   </span>
                 </Button>
               ))}

@@ -1752,7 +1752,7 @@ function App() {
     openAnniversaryEditor(result.item)
   }
 
-  const anniversaryPageRows = useMemo(() => buildAnniversaryPageRows(activeAnniversaries, today), [activeAnniversaries])
+  const anniversaryPageRows = useMemo(() => buildAnniversaryPageRows(activeAnniversaries, today), [activeAnniversaries, today])
 
   const attachmentLifecycle = useMemo(() => buildAttachmentLifecycle(tasks, journalEntries, notes), [tasks, journalEntries, notes])
   const allStoredAttachments = useMemo(() => sortAttachmentsNewestFirst(attachmentLifecycle.map(row => row.attachment)), [attachmentLifecycle])
