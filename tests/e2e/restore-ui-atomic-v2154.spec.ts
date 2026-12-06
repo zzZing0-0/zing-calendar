@@ -6,7 +6,9 @@ test('the real restore dialog commits data and preferences together and remains 
   await safetyHarness(page); await seedTask(page); await page.goto('/')
   await page.locator('.bottom-nav').getByRole('button', { name: '设置', exact: true }).click()
   const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const archivedNote = {id:'archived',notebookId:'notebook:default',title:'存档',content:'原文',active:false,archived:true,archivedAt:'2026-10-18T09:00:00.000Z',createdAt:'2026-10-17T09:00:00.000Z',updatedAt:'2026-10-18T09:00:00.000Z'}
   const zip = makeZip([
+    {path:'data/notes.json',bytes:json([archivedNote])},
     {path:'manifest.json',bytes:json({format:'zing-calendar-backup',schemaVersion:1,exportedAt:'2026-10-18T09:00:00.000Z',counts:{},attachments:[]})},
     {path:'data/tasks.json',bytes:json([{id:'ui-restore',title:'原子恢复任务',date:'2026-10-18',status:'todo',priority:1,allDay:true,updatedAt:'2026-10-18T09:00:00.000Z'}])},
     ...['journals','moods','tags','anniversaries'].map(name=>({path:`data/${name}.json`,bytes:json([])})),
@@ -37,5 +39,6 @@ test('the real restore dialog commits data and preferences together and remains 
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await page.clock.fastForward(301_000)
   expect(requests).toBe(0)
+  expect(await databaseCall(page,'return db.loadNotes()')).toEqual([expect.objectContaining(archivedNote)])
   expect(await page.evaluate(()=>localStorage.getItem('zing:dateFormat'))).toBe('mdy')
 })

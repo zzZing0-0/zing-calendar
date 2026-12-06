@@ -2334,7 +2334,7 @@ function App() {
         setHabits, startHabitFocus, stopHabitFocus, tags, timerNow, undoHabitCheckIn
       }} />
 
-      <NotesWorkspace {...{
+      <NotesWorkspace notify={setAutoSyncToast} {...{
         activeFocusElapsed, activeFocusNote, activeFocusSession, addNoteImages, formatUiDate, mainView,
         noteFocusSecondsById, notebooks, notes, openImagePreview, requestNoteFocus, requestedNoteId,
         setFocusEditId, setFocusSessions, setImageLibraryNoteId, setImageLibraryTarget,

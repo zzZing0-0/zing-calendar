@@ -5556,3 +5556,9 @@ button {
 .sync-feedback-close { flex:none; pointer-events:auto; display:grid; place-items:center; width:36px; height:36px; border:0; background:transparent; color:inherit; font-size:23px; line-height:1; cursor:pointer; }
 @media(max-width:620px) { .reward-notification-stack { top:max(104px,calc(env(safe-area-inset-top) + 76px)); } }
 @media(prefers-reduced-motion:reduce) { .reward-notification-stack .encouragement-reward { animation:none; } }
+
+.note-archive-section { border-top:1px solid var(--color-border); padding-top:8px; display:grid; gap:8px; }
+.note-archive-heading { justify-self:start; color:var(--color-text-secondary); }
+.note-media-toggle-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.note-archive-action { margin-inline-start:auto; color:var(--color-text-secondary); }
+.note-media-toggle-row .note-media-toggle { flex:1 1 12rem; width:auto; min-width:0; }
