@@ -1,3 +1,4 @@
+import { Archive, ChevronDown, ChevronRight } from 'lucide-react'
 import { immutableAttachmentKey } from '../../domain/attachmentIntegrity'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MarkdownEditorAdapter } from '../../components/markdown/MarkdownEditorAdapter'
@@ -101,8 +102,10 @@ export function NotesPage({notify,notes,notebooks,tags,setNotes,setNotebooks,req
     {shown.filter(note => !note.archived).map(renderCard)}
     {!shown.length && <EmptyState className="page-empty">{selectedNotebook?'这个笔记本还是空的。':'还没有已激活笔记。'}</EmptyState>}
     {selectedNotebook && archived.length > 0 && <section className="note-archive-section">
-      <Button className="note-archive-heading" aria-expanded={archiveOpen} onClick={toggleArchiveSection}>
-        <span aria-hidden="true">🗃</span> 已归档（{archived.length}）<span aria-hidden="true">{archiveOpen?'▾':'▸'}</span>
+      <Button className="note-archive-heading" aria-expanded={archiveOpen} aria-label={`已归档（${archived.length}）`} onClick={toggleArchiveSection}>
+        <Archive className="note-archive-icon" size={20} aria-hidden="true" />
+        <span>已归档</span><span className="note-archive-count">{archived.length}</span>
+        {archiveOpen ? <ChevronDown className="note-archive-chevron" size={18} aria-hidden="true" /> : <ChevronRight className="note-archive-chevron" size={18} aria-hidden="true" />}
       </Button>
       {archiveOpen && archived.map(renderCard)}
     </section>}
