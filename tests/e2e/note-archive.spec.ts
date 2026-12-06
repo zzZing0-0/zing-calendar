@@ -32,6 +32,17 @@ test('archive section, focus guard, editor, persistence and mobile hit area',asy
   await expect(page.getByRole('status').filter({hasText:'请先结束笔记专注'})).toBeVisible()
   await page.getByRole('button',{name:/结束专注/}).click()
   const archive=page.getByRole('button',{name:'归档',exact:true})
+  const actions=page.locator('.note-editor-topbar .note-editor-actions')
+  await expect(actions.getByRole('button',{name:'归档',exact:true})).toBeVisible()
+  await expect(page.locator('.note-media-toggle-row .note-archive-action')).toHaveCount(0)
+  const actionLabels=await actions.getByRole('button').allTextContents()
+  expect(actionLabels.map(label=>label.trim())).toEqual(['● 已激活','归档','删除','完成'])
+  for(const button of await actions.getByRole('button').all()) {
+    const bounds=await button.boundingBox()
+    expect(bounds).not.toBeNull()
+    expect(bounds!.x).toBeGreaterThanOrEqual(0)
+    expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(320)
+  }
   const box=await archive.boundingBox()
   expect(box!.x).toBeGreaterThanOrEqual(0);expect(box!.x+box!.width).toBeLessThanOrEqual(320)
   await archive.click()

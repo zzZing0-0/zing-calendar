@@ -5559,6 +5559,11 @@ button {
 
 .note-archive-section { border-top:1px solid var(--color-border); padding-top:8px; display:grid; gap:8px; }
 .note-archive-heading { justify-self:start; color:var(--color-text-secondary); }
-.note-media-toggle-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.note-archive-action { margin-inline-start:auto; color:var(--color-text-secondary); }
-.note-media-toggle-row .note-media-toggle { flex:1 1 12rem; width:auto; min-width:0; }
+/* Note-level actions belong together; wrap the notebook selector separately on narrow screens. */
+.note-editor-actions .note-archive-action { color:var(--color-text-secondary); }
+@media(max-width:700px) {
+  .note-editor>header.note-editor-topbar { flex-wrap:wrap; gap:8px; }
+  .note-editor-topbar .note-notebook-select { flex:1 1 100%; max-width:100%; }
+  .note-editor-topbar .note-editor-actions { flex:1 1 100%; min-width:0; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+  .note-editor-topbar .note-editor-actions button { white-space:nowrap; }
+}
