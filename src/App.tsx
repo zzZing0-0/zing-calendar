@@ -1314,7 +1314,7 @@ function App() {
     setAnniversaryEditorOpen(false); setEditingAnniversaryId(null)
   }
 
-  const { focusOpen, setFocusOpen, focusMode, setFocusMode, focusMinutes, setFocusMinutes, focusTagIds, setFocusTagIds, focusTagSelectOpen, setFocusTagSelectOpen, pendingNoteFocusId, setPendingNoteFocusId, activeFocusElapsed, activeFocusHabit, activeFocusNote, activeFocusRemaining, activeFocusSession, activeTimerTask, formatClock, formatRunningTimer, noteFocusSecondsById, requestNoteFocus, startDirectFocus, startHabitFocus, startNoteFocus, startTaskTimer, stopDirectFocus, stopHabitFocus, stopNoteFocus, stopTaskTimer, openFocus } = useFocusRuntime({ setRequestedHabitId, activeTasks, focusHydrated, focusSessions, habits, keepScreenAwakeDuringFocus, maxFocusHours, notes, setFocusSessions, setMainView, setRequestedNoteId, setTags, setTaskStatus: (...args) => setTaskStatus(...args), setTimerNow, setViewingTask, tags, tasks, timerNow, viewingTask })
+  const { focusOpen, setFocusOpen, focusMode, setFocusMode, focusMinutes, setFocusMinutes, focusTagIds, setFocusTagIds, focusTagSelectOpen, setFocusTagSelectOpen, pendingNoteFocusId, setPendingNoteFocusId, activeFocusElapsed, activeFocusHabit, activeFocusNote, activeFocusRemaining, activeFocusSession, activeTimerTask, formatClock, formatRunningTimer, noteFocusSecondsById, requestNoteFocus, startDirectFocus, startHabitFocus, startNoteFocus, startTaskTimer, stopDirectFocus, stopHabitFocus, stopNoteFocus, stopTaskTimer, onTaskStatusChange, openFocus } = useFocusRuntime({ setRequestedHabitId, activeTasks, focusHydrated, focusSessions, habits, keepScreenAwakeDuringFocus, maxFocusHours, notes, setFocusSessions, setMainView, setRequestedNoteId, setTags, setTaskStatus: (...args) => setTaskStatus(...args), setTimerNow, setViewingTask, tags, tasks, timerNow, viewingTask })
 
   const openTaskEditor = () => {
     const date = selectedDate ?? today
@@ -1532,7 +1532,9 @@ function App() {
   }
 
   const setTaskStatus = (task: Task, status: TaskStatus) => {
-    const now = new Date().toISOString()
+    const nowMs = Date.now()
+    const now = new Date(nowMs).toISOString()
+    if (!task.seriesId && !task.recurrence) onTaskStatusChange(task, status, nowMs)
     const completedAt = status === 'completed' ? now : undefined
     if (task.seriesId && task.occurrenceDate) {
       setTasks(current => current.map(series => series.id === task.seriesId ? {
@@ -1605,7 +1607,7 @@ function App() {
       return
     }
     setTasks(current => current.map(series => series.id === seriesId ? { ...series, trashedAt:now, updatedAt:now } : series))
-    setFocusSessions(current => cascadeTrashTaskFocus(current, seriesId, now))
+    setFocusSessions(current => cascadeTrashTaskFocus(current, seriesId, now, maxFocusHours * 3600))
   }
 
   const restoreTrashItem = (item: TrashItem) => {
@@ -1622,7 +1624,7 @@ function App() {
       const date=item.occurrenceDate!
       return {...task,recurrenceExceptions:{...task.recurrenceExceptions,[date]:{...task.recurrenceExceptions?.[date],trashedAt:undefined,updatedAt:now}},updatedAt:now}
     }))
-    if(item.kind==='series') setFocusSessions(current=>cascadeRestoreTaskFocus(current,item.task.id,now))
+    if(item.kind==='series') setFocusSessions(current=>cascadeRestoreTaskFocus(current,item.task.id,now,maxFocusHours * 3600))
     setAutoSyncToast('✓ 已恢复任务')
   }
 

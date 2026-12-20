@@ -1,16 +1,34 @@
+import { finishedFocusSession, focusTiming } from './focus'
 import type { FocusSession, Task } from '../types'
 
-export function cascadeTrashTaskFocus(sessions: FocusSession[], taskId: string, trashedAt: string) {
+function finishAtDeletion(session: FocusSession, deletedMs: number, maxSeconds: number) {
+  if (session.endedAt || !Number.isFinite(deletedMs)) return session
+  const startMs = Date.parse(session.startedAt)
+  if (!Number.isFinite(startMs) || startMs > deletedMs) return session
+  const { dueAtMs } = focusTiming(session, deletedMs, maxSeconds)
+  return finishedFocusSession(session, Math.min(deletedMs, dueAtMs ?? deletedMs))
+}
+
+export function cascadeTrashTaskFocus(sessions: FocusSession[], taskId: string, trashedAt: string, maxSeconds = Infinity) {
   return sessions.map(session => {
     if (session.trashedAt || session.context?.kind !== 'task' || session.context.taskId !== taskId) return session
-    return { ...session, trashedAt, trashedByTaskId: taskId, updatedAt: trashedAt }
+    const finished = finishAtDeletion(session, Date.parse(trashedAt), maxSeconds)
+    return { ...finished, trashedAt, trashedByTaskId: taskId, updatedAt: trashedAt }
   })
 }
 
-export function cascadeRestoreTaskFocus(sessions: FocusSession[], taskId: string, restoredAt: string) {
+export function cascadeRestoreTaskFocus(sessions: FocusSession[], taskId: string, restoredAt: string, maxSeconds = Infinity) {
   return sessions.map(session => {
     if (session.trashedByTaskId !== taskId || session.context?.kind !== 'task' || session.context.taskId !== taskId) return session
-    const { trashedAt: _trashedAt, trashedByTaskId: _trashedByTaskId, ...rest } = session
+    let finished = session
+    if (!session.endedAt) {
+      // Legacy cascades may lack an end. Never count time in trash or invent a missing timestamp.
+      const deletedMs = Date.parse(session.trashedAt ?? '')
+      if (!(deletedMs <= Date.parse(restoredAt))) return session
+      finished = finishAtDeletion(session, deletedMs, maxSeconds)
+      if (!finished.endedAt) return session
+    }
+    const { trashedAt: _trashedAt, trashedByTaskId: _trashedByTaskId, ...rest } = finished
     return { ...rest, updatedAt: restoredAt }
   })
 }

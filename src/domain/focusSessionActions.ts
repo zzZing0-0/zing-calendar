@@ -7,8 +7,9 @@ export function appendFocusSession(sessions: FocusSession[], session: FocusSessi
   return [...sessions, session]
 }
 
-export function endFocusSession(sessions: FocusSession[], id: string, endMs: number): FocusSession[] {
+export function endFocusSession(sessions: FocusSession[], id: string, endMs: number, expectedTaskId?: string): FocusSession[] {
   return sessions.map(session => session.id === id && !session.trashedAt && !session.endedAt
+    && (expectedTaskId === undefined || (session.context?.kind === 'task' && session.context.taskId === expectedTaskId))
     ? finishedFocusSession(session, endMs) : session)
 }
 

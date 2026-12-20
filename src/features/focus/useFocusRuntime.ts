@@ -222,13 +222,24 @@ export function useFocusRuntime({ setRequestedHabitId, activeTasks, focusHydrate
     setTimerNow(Date.now())
   }
 
+  const finishTaskFocus = (task: Task, endAtMs: number) => {
+    const session = activeFocusSession
+    if (session?.context?.kind !== 'task' || session.context.taskId !== task.id) return
+    const { dueAtMs } = focusTiming(session, endAtMs, maxFocusSeconds)
+    const endMs = Math.min(endAtMs, dueAtMs ?? endAtMs)
+    setFocusSessions(current => endFocusSession(current, session.id, endMs, task.id))
+  }
+
+  const onTaskStatusChange = (task: Task, status: TaskStatus, nowMs: number) => {
+    if (status === 'completed' || status === 'abandoned') finishTaskFocus(task, nowMs)
+  }
+
   const stopTaskTimer = (task: Task, complete = false, forcedEndMs?: number) => {
-    const session=activeFocusSession
-    if (!session || session.context?.kind!=='task' || session.context.taskId!==task.id) return
-    const timing=focusTiming(session,Date.now(),maxFocusSeconds)
-    const endMs=Math.min(forcedEndMs??Date.now(),timing.dueAtMs??Date.now())
-    setFocusSessions(current=>endFocusSession(current,session.id,endMs))
-    if (complete) setTaskStatus(task,'completed')
+    if (complete) {
+      if (activeTimerTask?.id === task.id) setTaskStatus(task, 'completed')
+      return
+    }
+    finishTaskFocus(task, forcedEndMs ?? Date.now())
   }
 
   useEffect(() => {
@@ -243,5 +254,5 @@ export function useFocusRuntime({ setRequestedHabitId, activeTasks, focusHydrate
     if(activeTimerTask){setViewingTask(activeTimerTask);return}if(activeFocusHabit){setFocusOpen(false);setRequestedHabitId(previous=>({id:activeFocusHabit.id,request:(previous?.request??0)+1}));setMainView('habits');return}if(activeFocusNote){setFocusOpen(false);setMainView('notes');setRequestedNoteId(activeFocusNote.id);return}if(!activeFocusSession){const last=[...activeFocusSessions(focusSessions)].filter(item=>item.endedAt).sort((a,b)=>b.startedAt.localeCompare(a.startedAt))[0];const lastOrdinary=last?.tagIds.find(id=>id===DEFAULT_TAG_ID||(!isImportSourceTagId(id)&&tags.some(tag=>tag.id===id&&!tag.archived&&(tag.scope==='both'||tag.scope==='focus'))));setFocusTagIds([lastOrdinary??DEFAULT_TAG_ID])}setFocusOpen(true)
   }
 
-  return { openFocus, focusOpen, setFocusOpen, focusMode, setFocusMode, focusMinutes, setFocusMinutes, focusTagIds, setFocusTagIds, focusTagSelectOpen, setFocusTagSelectOpen, pendingNoteFocusId, setPendingNoteFocusId, activeFocusElapsed, activeFocusHabit, activeFocusNote, activeFocusRemaining, activeFocusSession, activeTimerTask, formatClock, formatRunningTimer, noteFocusSecondsById, requestNoteFocus, startDirectFocus, startHabitFocus, startNoteFocus, startTaskTimer, stopDirectFocus, stopHabitFocus, stopNoteFocus, stopTaskTimer }
+  return { onTaskStatusChange, openFocus, focusOpen, setFocusOpen, focusMode, setFocusMode, focusMinutes, setFocusMinutes, focusTagIds, setFocusTagIds, focusTagSelectOpen, setFocusTagSelectOpen, pendingNoteFocusId, setPendingNoteFocusId, activeFocusElapsed, activeFocusHabit, activeFocusNote, activeFocusRemaining, activeFocusSession, activeTimerTask, formatClock, formatRunningTimer, noteFocusSecondsById, requestNoteFocus, startDirectFocus, startHabitFocus, startNoteFocus, startTaskTimer, stopDirectFocus, stopHabitFocus, stopNoteFocus, stopTaskTimer }
 }
